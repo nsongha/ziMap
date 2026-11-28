@@ -294,5 +294,5 @@ export function createGlobe(canvas) {
       g.beginPath(); g.arc(SG[0], SG[1], 2 + k * 9, 0, Math.PI * 2); g.stroke();
     }
   }
-  return { draw: timed('globe', draw), readout: () => rd };
+  return { draw: timed('globe', draw) };
 }

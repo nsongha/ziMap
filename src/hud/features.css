@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Round-4 feature panels + HUD pages. Same language as hud.css: chamfered
+   Feature panels (features.js) + HUD pages. Same language as hud.css: chamfered
    frames, hairlines, mono micro-labels; type scale 8 / 9.5 / 11 / 12 / 14 / 18 / 28.
    ========================================================================== */
 
@@ -22,7 +22,7 @@
 .tab.lock::after { content: '⌁'; position: absolute; right: 6px; top: 4px; font-size: 8px; color: var(--muted); }
 
 /* ---------------------------------------------------------------- shared bits */
-.cw-tiles, .g-stats, .sp-tiles, .pt-tiles, .en-stats, .ch-tiles { display: grid; }
+.g-stats, .sp-tiles, .pt-tiles, .en-stats, .ch-tiles { display: grid; }
 .g-stats > div, .sp-tiles > div, .pt-tiles > div, .en-stats > div, .ch-tiles > div { display: grid; gap: 2px; align-content: start; padding-left: 8px; background: linear-gradient(var(--line) 0 0) 0 2px / 1px 24px no-repeat; }
 .g-stats > div:first-child, .sp-tiles > div:first-child, .ch-tiles > div:first-child, .pt-tiles > div:first-child, .en-stats > div:nth-child(3n + 1) { padding-left: 0; background: none; }
 .g-stats b, .sp-tiles b, .pt-tiles b, .en-stats b, .ch-tiles b { font: 600 14px/1 var(--f-ui); color: var(--hi); }

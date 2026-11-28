@@ -1,7 +1,7 @@
 // Everything that moves and glows on top of the city: the Central Spire, the navigation
 // route + vehicle, data arcs, flying craft, motes, searchlights, sky and POI pins.
 import * as THREE from 'three';
-import { GLSL_COMMON, RADIUS, mulberry32, project } from './util.js';
+import { GLSL_COMMON, RADIUS, VS_UV, VS_WORLD, mulberry32, project, smoothstep } from './util.js';
 
 const additive = (extra = {}) => ({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, ...extra });
 
@@ -126,7 +126,7 @@ export function buildSpire(U) {
   // rotating halo rings
   const ringMat = (color) => new THREE.ShaderMaterial({
     uniforms: { ...U, uColor: { value: new THREE.Color(...color) } }, ...additive({ side: THREE.DoubleSide }),
-    vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
+    vertexShader: VS_UV,
     fragmentShader: /* glsl */ `
       uniform float uTime; uniform vec3 uColor; varying vec2 vUv;
       void main(){
@@ -150,7 +150,7 @@ export function buildSpire(U) {
   // sky beam (thin hot core + wide soft halo)
   const beamMat = (k) => new THREE.ShaderMaterial({
     uniforms: { ...U, uK: { value: k } }, ...additive({ side: THREE.DoubleSide }),
-    vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
+    vertexShader: VS_UV,
     fragmentShader: /* glsl */ `
       uniform float uTime; uniform float uK; varying vec2 vUv;
       void main(){
@@ -170,7 +170,7 @@ export function buildSpire(U) {
   // ground platform: pulsing rings + rotating dashed circles
   const pad = new THREE.Mesh(new THREE.PlaneGeometry(1000, 1000).rotateX(-Math.PI / 2), new THREE.ShaderMaterial({
     uniforms: U, ...additive(),
-    vertexShader: `varying vec3 vW; void main(){ vec4 w = modelMatrix * vec4(position,1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
+    vertexShader: VS_WORLD,
     fragmentShader: /* glsl */ `
       uniform float uTime; varying vec3 vW;
       void main(){
@@ -207,26 +207,33 @@ export function buildSpire(U) {
 }
 
 // ---------------------------------------------------------------- road graph & route
+const ROUTE_COST = [0.6, 0.75, 0.9, 1.3]; // per-metre cost by road class: prefer big roads
+
+// Directed graph of the drivable roads (class <= 3) inside the disc. One-way roads (`o`: 1 = in
+// the drawn direction, -1 = against it) only get their legal edge. Each node stores its INCOMING
+// edges because the search runs backwards from the destination (see buildRoute).
 function buildGraph(roads) {
-  const nodes = new Map(); // key -> {x,z,adj:[[key,len]]}
-  const key = (p) => p[0] + ',' + p[1];
+  const nodes = new Map(); // key -> { x, z, into: [[fromKey, cost]] }
+  const node = (p) => {
+    const k = p[0] + ',' + p[1];
+    if (!nodes.has(k)) nodes.set(k, { x: p[0], z: p[1], into: [] });
+    return k;
+  };
   for (const r of roads) {
     if (r.cls > 3) continue;
     for (let i = 0; i < r.pts.length - 1; i++) {
       const a = r.pts[i], b = r.pts[i + 1];
       if (Math.hypot(a[0], a[1]) > RADIUS * 0.95 || Math.hypot(b[0], b[1]) > RADIUS * 0.95) continue;
-      const ka = key(a), kb = key(b);
-      if (!nodes.has(ka)) nodes.set(ka, { x: a[0], z: a[1], adj: [] });
-      if (!nodes.has(kb)) nodes.set(kb, { x: b[0], z: b[1], adj: [] });
-      // prefer big roads: weight by class
-      const len = Math.hypot(b[0] - a[0], b[1] - a[1]) * [0.6, 0.75, 0.9, 1.3][r.cls];
-      nodes.get(ka).adj.push([kb, len]);
-      nodes.get(kb).adj.push([ka, len]);
+      const ka = node(a), kb = node(b);
+      const cost = Math.hypot(b[0] - a[0], b[1] - a[1]) * ROUTE_COST[r.cls];
+      if (r.o >= 0) nodes.get(kb).into.push([ka, cost]); // a -> b is legal
+      if (r.o <= 0) nodes.get(ka).into.push([kb, cost]); // b -> a is legal
     }
   }
   return nodes;
 }
 
+// Dijkstra over incoming edges from `src`: dist = cost of driving to src, prev = next node on the way.
 function dijkstra(nodes, src) {
   const dist = new Map([[src, 0]]), prev = new Map();
   const heap = [[0, src]];
@@ -239,7 +246,7 @@ function dijkstra(nodes, src) {
   while (heap.length) {
     const [d, k] = pop();
     if (d > (dist.get(k) ?? Infinity)) continue;
-    for (const [nk, w] of nodes.get(k).adj) {
+    for (const [nk, w] of nodes.get(k).into) {
       const nd = d + w;
       if (nd < (dist.get(nk) ?? Infinity)) { dist.set(nk, nd); prev.set(nk, k); push([nd, nk]); }
     }
@@ -378,6 +385,8 @@ function curtainAlong(points, height) {
 }
 
 export function buildRoute(roads, U) {
+  // from the south-west (Cô Bắc) to the foot of the spire; only start nodes that can legally
+  // reach the destination qualify
   const nodes = buildGraph(roads);
   const end = nearestNode(nodes, 0, 90);
   const { dist, prev } = dijkstra(nodes, end);
@@ -466,7 +475,6 @@ export function buildRoute(roads, U) {
   const tmp = new THREE.Vector3(), tan = new THREE.Vector3(), tan2 = new THREE.Vector3();
   const state = { progress: 0, length, pos: new THREE.Vector3(), dir: new THREE.Vector3(), mid: curve.getPointAt(0.45), speed: 0, stopped: true, s: 0 };
   const CHEV_C = chev.material.color.clone(), CHEV_E = chevEdge.material.color.clone();
-  const sstep = (a, b, x) => { const k = Math.min(1, Math.max(0, (x - a) / (b - a))); return k * k * (3 - 2 * k); };
 
   return {
     group, curve, state, points: pts,
@@ -481,7 +489,7 @@ export function buildRoute(roads, U) {
         const p0 = nav.s / length;
         curve.getTangentAt(p0, tan);
         curve.getTangentAt(Math.min(1, (nav.s + 40) / length), tan2);
-        let vMax = CRUISE * (1 - 0.55 * sstep(0.25, 1.3, tan.angleTo(tan2)));
+        let vMax = CRUISE * (1 - 0.55 * smoothstep(0.25, 1.3, tan.angleTo(tan2)));
         let stopAt = length - 2;
         const g = nav.governor ? nav.governor(nav.s, nav.v, t) : null;
         if (g != null && g < stopAt) stopAt = g;
@@ -505,7 +513,7 @@ export function buildRoute(roads, U) {
       state.pos.copy(tmp); state.dir.copy(tan);
       // close to the camera (chase) the car glow calms down; the x-ray head marker is only for orbit
       const camD = camera ? camera.position.distanceTo(tmp) : 2000;
-      const farK = sstep(350, 1100, camD);
+      const farK = smoothstep(350, 1100, camD);
       ghostHead.material.opacity = (0.55 + 0.25 * Math.sin(t * 6)) * farK;
       vglow.material.opacity = 0.35 + 0.65 * farK;
       chev.material.color.copy(CHEV_C).multiplyScalar(0.35 + 0.65 * farK);
@@ -523,7 +531,7 @@ export function buildArcs(towers, U) {
   const rnd = mulberry32(99);
   const pos = [], aT = [], aSeed = [], col = [];
   const top = towers.slice(0, 40);
-  const ends = [...top.map((t) => new THREE.Vector3(t.x, t.h, t.z))];
+  const ends = top.map((t) => new THREE.Vector3(t.x, t.h, t.z));
   const spireTop = new THREE.Vector3(0, 560, 0);
   const pairs = [];
   for (let i = 0; i < Math.min(12, ends.length); i++) pairs.push([ends[i], spireTop]);
@@ -555,14 +563,13 @@ export function buildArcs(towers, U) {
     vertexShader: `attribute float aT; attribute float aSeed; attribute vec3 color; varying float vT; varying float vS; varying vec3 vC; varying vec3 vW;
       void main(){ vT = aT; vS = aSeed; vC = color; vec4 w = modelMatrix * vec4(position,1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
     fragmentShader: /* glsl */ `${GLSL_COMMON}
-      uniform float uReveal;
       varying float vT; varying float vS; varying vec3 vC; varying vec3 vW;
       void main(){
         float head = fract(uTime * (0.15 + vS * 0.25) + vS * 10.0);
         float dd = head - vT; if (dd < 0.0) dd += 1.0;
         float packet = exp(-dd * 18.0);
         float base = 0.018 + 0.01 * sin(uTime * 2.0 + vS * 30.0);
-        float on = step(${RADIUS.toFixed(1)} * 1.0, uReveal);
+        float on = step(uR, uReveal);   // arcs switch on once the whole city has grown in
         gl_FragColor = vec4(addFog(vC * (base + packet * 0.9) * on, vW), 1.0);
       }`,
   }));
@@ -617,23 +624,25 @@ export function buildCraft(U) {
   nav.frustumCulled = false;
   group.add(nav);
 
+  // elliptical orbit with a gentle bob
+  const at = (c, t, out) => {
+    const a = c.ph + t * c.sp;
+    return out.set(c.cx + Math.cos(a) * c.rx, c.y + Math.sin(t * 0.7 + c.bob) * 18, c.cz + Math.sin(a) * c.rz);
+  };
   const tmp = new THREE.Vector3(), prev = new THREE.Vector3(), look = new THREE.Vector3(), v = new THREE.Vector3();
   return {
     group,
     crafts,
     update(t) {
-      const at = (c, tt, out) => {
-        const a = c.ph + tt * c.sp;
-        return out.set(c.cx + Math.cos(a) * c.rx, c.y + Math.sin(tt * 0.7 + c.bob) * 18, c.cz + Math.sin(a) * c.rz);
-      };
-      crafts.forEach((c, i) => {
+      for (let i = 0; i < N; i++) {
+        const c = crafts[i];
         at(c, t, tmp);
         at(c, t - 0.05, prev);
         c.body.position.copy(tmp);
-        c.body.lookAt(look.copy(tmp).add(tmp).sub(prev));
+        c.body.lookAt(look.copy(tmp).add(tmp).sub(prev)); // face along the direction of travel
         c.body.updateMatrix();
         for (let k = 0; k < 3; k++) v.copy(NAV_LOCAL[k]).applyMatrix4(c.body.matrix).toArray(navPos, (i * 3 + k) * 3);
-      });
+      }
       ng.attributes.position.needsUpdate = true;
     },
   };
@@ -641,12 +650,9 @@ export function buildCraft(U) {
 
 // ---------------------------------------------------------------- rooftop details
 // Aircraft-warning lights on every tall roof, antenna masts + helipads on the tallest few.
-// Three draw calls total. Everything scales with the building reveal (uReveal).
+// Three draw calls total. Everything rises with the buildings (riseAt in GLSL_COMMON).
 export function buildRoofDetails(towers, U) {
   const group = new THREE.Group();
-  const REVEAL = /* glsl */ `
-    uniform float uReveal;
-    float growAt(vec2 xz){ return smoothstep(uReveal, uReveal - 260.0, length(xz)); }`;
 
   // --- antennas + helipads on the tallest towers
   const mast = [], pad = [], padUv = [], lights = [];
@@ -680,8 +686,8 @@ export function buildRoofDetails(towers, U) {
     mg.setAttribute('position', new THREE.Float32BufferAttribute(mast, 3));
     group.add(new THREE.LineSegments(mg, new THREE.ShaderMaterial({
       uniforms: U, ...additive(),
-      vertexShader: `${REVEAL} varying vec3 vW; varying float vG;
-        void main(){ vec3 p = position; float g = growAt(p.xz); p.y *= max(g, 0.0005); vG = g; vec4 w = modelMatrix * vec4(p,1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
+      vertexShader: `${GLSL_COMMON} varying vec3 vW; varying float vG;
+        void main(){ vec3 p = position; float g = riseAt(p.xz); p.y *= max(g, 0.0005); vG = g; vec4 w = modelMatrix * vec4(p,1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
       fragmentShader: `${GLSL_COMMON} varying vec3 vW; varying float vG;
         void main(){ gl_FragColor = vec4(addFog(vec3(0.08,0.16,0.26) * 0.5 * step(0.999, vG), vW), 1.0); }`,
     })));
@@ -692,8 +698,8 @@ export function buildRoofDetails(towers, U) {
     pg.setAttribute('aUv', new THREE.Float32BufferAttribute(padUv, 2));
     const m = new THREE.Mesh(pg, new THREE.ShaderMaterial({
       uniforms: U, ...additive({ side: THREE.DoubleSide }),
-      vertexShader: `${REVEAL} attribute vec2 aUv; varying vec2 vUv; varying vec3 vW; varying float vG;
-        void main(){ vec3 p = position; float g = growAt(p.xz); p.y *= max(g, 0.0005); vG = g; vUv = aUv; vec4 w = modelMatrix * vec4(p,1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
+      vertexShader: `${GLSL_COMMON} attribute vec2 aUv; varying vec2 vUv; varying vec3 vW; varying float vG;
+        void main(){ vec3 p = position; float g = riseAt(p.xz); p.y *= max(g, 0.0005); vG = g; vUv = aUv; vec4 w = modelMatrix * vec4(p,1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
       fragmentShader: `${GLSL_COMMON} varying vec2 vUv; varying vec3 vW; varying float vG;
         void main(){
           float r = length(vUv);
@@ -719,10 +725,10 @@ export function buildRoofDetails(towers, U) {
   lg.setAttribute('aSeed', new THREE.BufferAttribute(ls, 1));
   const pts = new THREE.Points(lg, new THREE.ShaderMaterial({
     uniforms: U, ...additive(),
-    vertexShader: /* glsl */ `${GLSL_COMMON} ${REVEAL}
+    vertexShader: /* glsl */ `${GLSL_COMMON}
       attribute float aKind; attribute float aSeed; varying vec3 vC;
       void main(){
-        vec3 p = position; float g = growAt(p.xz); p.y *= max(g, 0.0005);
+        vec3 p = position; float g = riseAt(p.xz); p.y *= max(g, 0.0005);
         vec4 w = modelMatrix * vec4(p, 1.0);
         vec4 mv = viewMatrix * w;
         // red: slow synchronous-ish fade (2 groups); green/amber helipad lights: chase
@@ -788,12 +794,12 @@ export function buildSearchlights(towers, U) {
   const lights = [];
   const mat = new THREE.ShaderMaterial({
     uniforms: U, ...additive({ side: THREE.DoubleSide }),
-    vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
+    vertexShader: VS_UV,
     fragmentShader: `varying vec2 vUv; void main(){ float a = pow(max(vUv.y, 0.0), 3.0); gl_FragColor = vec4(vec3(0.25,0.5,1.0) * a * 0.022, 1.0); }`,
   });
   const g = new THREE.ConeGeometry(110, 2400, 24, 1, true);
-  g.translate(0, -1200, 0); // apex at origin, opening downward... flipped below
-  g.rotateX(Math.PI);
+  g.translate(0, -1200, 0); // apex at the origin, opening downward
+  g.rotateX(Math.PI);       // ... flipped: the beam opens upward from the roof
   const picks = towers.filter((t) => Math.hypot(t.x, t.z) > 250).slice(0, 3);
   picks.forEach((t, i) => {
     const pivot = new THREE.Group();
@@ -814,7 +820,7 @@ export function buildSearchlights(towers, U) {
 }
 
 // ---------------------------------------------------------------- POI pins
-export function buildPins(places, U) {
+export function buildPins(places) {
   const group = new THREE.Group();
   const pins = [];
   for (const pl of places) {

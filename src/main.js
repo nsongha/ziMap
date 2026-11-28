@@ -9,7 +9,7 @@ import { buildCity } from './city.js';
 import * as FX from './fx.js';
 import { buildSignals } from './signals.js';
 import { buildTraffic } from './traffic.js';
-import { RADIUS, easeInOutCubic, clamp01 } from './util.js';
+import { RADIUS, VS_UV, easeInOutCubic, clamp01 } from './util.js';
 import { createHUD } from './hud/hud.js';
 import { PLACES } from './hud/mock.js';
 import './hud/hud.css';
@@ -26,7 +26,10 @@ const scene = new THREE.Scene();
 const FOG = new THREE.Color(0.0022, 0.0038, 0.0085);
 scene.background = FOG;
 const camera = new THREE.PerspectiveCamera(42, innerWidth / innerHeight, 5, 20000);
-camera.position.set(0, 5200, 1400);
+// intro: straight down from high above, easing into the home orbit view
+const INTRO_FROM = new THREE.Vector3(0, 5200, 1400), HOME_POS = new THREE.Vector3(1250, 680, 1450);
+const HOME_TARGET = new THREE.Vector3(0, 180, 0);
+camera.position.copy(INTRO_FROM);
 
 const U = {
   uTime: { value: 0 },
@@ -43,7 +46,7 @@ composer.addPass(new RenderPass(scene, camera));
 // safety net: one NaN pixel gets smeared across half the screen by the bloom blur
 composer.addPass(new ShaderPass({
   uniforms: { tDiffuse: { value: null } },
-  vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
+  vertexShader: VS_UV,
   fragmentShader: `uniform sampler2D tDiffuse; varying vec2 vUv;
     void main(){ vec4 c = texture2D(tDiffuse, vUv); if (any(isnan(c)) || any(isinf(c))) c = vec4(0.0); gl_FragColor = vec4(min(c.rgb, vec3(24.0)), 1.0); }`,
 }));
@@ -53,7 +56,7 @@ composer.addPass(bloom);
 composer.addPass(new OutputPass());
 const lens = new ShaderPass({
   uniforms: { tDiffuse: { value: null }, uTime: { value: 0 }, uRes: { value: new THREE.Vector2(innerWidth, innerHeight) }, uGlitch: { value: 0 } },
-  vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
+  vertexShader: VS_UV,
   fragmentShader: /* glsl */ `
     uniform sampler2D tDiffuse; uniform float uTime; uniform vec2 uRes; uniform float uGlitch; varying vec2 vUv;
     float h(vec2 p){ return fract(sin(dot(p, vec2(12.9898,78.233))) * 43758.5453); }
@@ -86,7 +89,7 @@ composer.addPass(lens);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 controls.dampingFactor = 0.06;
-controls.target.set(0, 180, 0);
+controls.target.copy(HOME_TARGET);
 controls.minDistance = 220;
 controls.maxDistance = 4200;
 controls.maxPolarAngle = 1.42;
@@ -97,7 +100,11 @@ controls.enabled = false;
 const hud = createHUD();
 hud.boot();
 
-const city = await fetch('/city.json').then((r) => r.json());
+// BASE_URL keeps this working when the build is served from a sub-path (e.g. GitHub Pages)
+const city = await fetch(import.meta.env.BASE_URL + 'city.json').then((r) => {
+  if (!r.ok) throw new Error(`city.json: HTTP ${r.status}`);
+  return r.json();
+});
 const world = buildCity(city, U);
 scene.add(world.group);
 scene.add(FX.buildSky(U));
@@ -117,7 +124,7 @@ scene.add(FX.buildMotes(U));
 const lights = FX.buildSearchlights(world.towers, U);
 scene.add(lights.group);
 scene.add(FX.buildRoofDetails(world.towers, U));
-const pins = FX.buildPins(PLACES, U);
+const pins = FX.buildPins(PLACES);
 scene.add(pins.group);
 
 // ---------------------------------------------------------------- camera director
@@ -125,8 +132,9 @@ let mode = 'intro';
 // ?cam=chase starts in chase mode as soon as the boot sequence ends (handy for screenshots)
 const START_CHASE = new URLSearchParams(location.search).get('cam') === 'chase';
 let introT0 = null;
+const clock = new THREE.Clock();
+let scanT0 = 0; // start of the current radar scan wave
 const fly = { active: false, t0: 0, dur: 2.2, fromPos: new THREE.Vector3(), toPos: new THREE.Vector3(), fromTgt: new THREE.Vector3(), toTgt: new THREE.Vector3() };
-const INTRO_FROM = new THREE.Vector3(0, 5200, 1400), INTRO_TO = new THREE.Vector3(1250, 680, 1450);
 
 function flyTo(pos, tgt, dur = 2.4) {
   Object.assign(fly, { active: true, t0: clock.elapsedTime, dur });
@@ -140,7 +148,7 @@ const api = {
     if (m === mode) return;
     if (m === 'orbit') {
       mode = 'orbit';
-      flyTo(new THREE.Vector3(1100, 720, 1300), new THREE.Vector3(0, 180, 0));
+      flyTo(new THREE.Vector3(1100, 720, 1300), HOME_TARGET);
     } else if (m === 'chase') {
       mode = 'chase';
       controls.enabled = false;
@@ -158,15 +166,14 @@ const api = {
     if (dir.lengthSq() === 0) dir.set(1, 0, 1).normalize();
     flyTo(new THREE.Vector3(a.x + dir.x * 420 + 180, 360, a.z + dir.z * 420 + 180), new THREE.Vector3(a.x, 60, a.z));
   },
-  home() { api.setMode('orbit'); flyTo(new THREE.Vector3(1250, 680, 1450), new THREE.Vector3(0, 180, 0)); },
-  optimize() { U.uScan.value = 0; scanT0 = clock.elapsedTime; hud.glitch(0.6); },
+  home() { api.setMode('orbit'); flyTo(HOME_POS, HOME_TARGET); },
+  /** restart the radar scan wave */
+  optimize() { scanT0 = clock.elapsedTime; hud.glitch(0.6); },
 };
 hud.attach(api, { stats: world.stats, roads: world.roads, route, pins, craft, camera, controls, signals, traffic });
 
 // ---------------------------------------------------------------- loop
-const clock = new THREE.Clock();
-let scanT0 = 0;
-const tmpPos = new THREE.Vector3(), tmpLook = new THREE.Vector3(), curLook = new THREE.Vector3(0, 180, 0);
+const tmpPos = new THREE.Vector3(), tmpLook = new THREE.Vector3(), curLook = HOME_TARGET.clone();
 // chase cam: smoothed heading + banking
 const chaseDir = new THREE.Vector3(), chaseSide = new THREE.Vector3();
 let chaseInit = false, chaseBank = 0;
@@ -193,9 +200,9 @@ function frame() {
   if (mode === 'intro') {
     const k = introT0 === null ? 0 : (t - introT0) / 7.5;
     const e = easeInOutCubic(clamp01(k));
-    camera.position.lerpVectors(INTRO_FROM, INTRO_TO, e);
-    camera.position.y = THREE.MathUtils.lerp(INTRO_FROM.y, INTRO_TO.y, Math.pow(e, 0.8));
-    curLook.set(0, 180 * e, 0);
+    camera.position.lerpVectors(INTRO_FROM, HOME_POS, e);
+    camera.position.y = THREE.MathUtils.lerp(INTRO_FROM.y, HOME_POS.y, Math.pow(e, 0.8));
+    curLook.set(0, HOME_TARGET.y * e, 0);
     camera.lookAt(curLook);
     if (k >= 1) {
       mode = 'orbit';

@@ -3,7 +3,7 @@
 // (edge lines, centre marks, curbs, crosswalks), a deep reflective river, parks and a
 // cartographic ground (contours, graticule, contact shadows, warm core).
 import * as THREE from 'three';
-import { GLSL_COMMON, RADIUS, mulberry32 } from './util.js';
+import { GLSL_COMMON, RADIUS, VS_WORLD, mulberry32, roadClass, smoothstep } from './util.js';
 
 const SPIRE_CLEARANCE = 70;
 
@@ -12,7 +12,6 @@ const toPts = (flat) => {
   for (let i = 0; i < flat.length; i += 2) pts.push([flat[i], flat[i + 1]]);
   return pts;
 };
-const sm = (a, b, x) => { const k = Math.min(1, Math.max(0, (x - a) / (b - a))); return k * k * (3 - 2 * k); };
 const centroid = (pts) => {
   let x = 0, z = 0;
   for (const p of pts) { x += p[0]; z += p[1]; }
@@ -23,12 +22,12 @@ const centroid = (pts) => {
 // Light hierarchy: bodies are near-black silhouettes with sparse warm windows; only a
 // handful of "accent" towers (aAcc > 0) get hot HDR crowns that reach the bloom threshold.
 const BUILDING_VS = /* glsl */ `
+${GLSL_COMMON}
 attribute vec2 aC; attribute float aTop; attribute float aSeed; attribute float aRoof; attribute float aAcc;
-uniform float uReveal;
 varying vec3 vW; varying vec2 vUv; varying float vTop; varying float vSeed; varying float vRoof; varying vec3 vN; varying float vGrow; varying float vAcc;
 void main(){
   vec3 p = position;
-  float grow = smoothstep(uReveal, uReveal - 260.0, length(aC));
+  float grow = riseAt(aC);
   p.y *= max(grow, 0.0005);
   vec4 w = modelMatrix * vec4(p, 1.0);
   vW = w.xyz; vUv = uv; vTop = aTop; vSeed = aSeed; vRoof = aRoof; vN = normal; vGrow = grow; vAcc = aAcc;
@@ -133,13 +132,12 @@ void main(){
 // (brightest), 2 = ground linework (banks, park borders).
 const FAT_VS = /* glsl */ `
 ${GLSL_COMMON}
-uniform float uReveal; uniform vec2 uRes; uniform float uPx;
+uniform vec2 uRes; uniform float uPx;
 attribute vec3 aA; attribute vec3 aB; attribute vec3 aCol; attribute vec4 aMeta; attribute vec4 aNN;
 varying vec3 vCol; varying float vS; varying float vHW;
 void main(){
   float kind = aMeta.x;
-  float grow = kind < 1.5 ? smoothstep(uReveal, uReveal - 260.0, length(aMeta.yz))
-                          : smoothstep(uReveal + 50.0, uReveal - 150.0, length(aA.xz));
+  float grow = kind < 1.5 ? riseAt(aMeta.yz) : groundReveal(length(aA.xz));
   vec3 A = aA, B = aB;
   if (kind < 1.5) { A.y *= max(grow, 0.0005); B.y *= max(grow, 0.0005); }
   vec3 P = mix(A, B, position.x);
@@ -262,12 +260,12 @@ function buildBuildings(city, U) {
     const boost = 1 + 1.3 * Math.exp(-d / 480);
     const H = Math.min(h * 1.35 * boost, 520);
     const seed = rnd();
-    items.push({ pts, cx, cz, d, H, seed, name: b.n, acc: 0 });
+    items.push({ pts, cx, cz, d, H, seed, acc: 0 });
   }
   pickAccents(items);
 
   // pass 2: geometry
-  for (const { pts, cx, cz, H, seed, name, acc } of items) {
+  for (const { pts, cx, cz, H, seed, acc } of items) {
     if (H > 90) {
       // rough inradius: nearest footprint vertex/edge midpoint to the centroid
       let rin = Infinity;
@@ -275,7 +273,7 @@ function buildBuildings(city, U) {
         const p0 = pts[i], p1 = pts[(i + 1) % pts.length];
         rin = Math.min(rin, Math.hypot((p0[0] + p1[0]) / 2 - cx, (p0[1] + p1[1]) / 2 - cz));
       }
-      towers.push({ x: cx, z: cz, h: H, name, acc, r: rin });
+      towers.push({ x: cx, z: cz, h: H, r: rin });
     }
 
     // walls
@@ -318,7 +316,7 @@ function buildBuildings(city, U) {
     // outlines: roofline brightest, vertical corners quieter (silhouette corners brighter, see FAT_VS).
     // Ice cyan -> ice white with height, warming toward gold in the core; accents stay HDR.
     const d = Math.hypot(cx, cz);
-    const hk = sm(30, 180, H), ck = 1 - sm(250, 800, d);
+    const hk = smoothstep(30, 180, H), ck = 1 - smoothstep(250, 800, d);
     const col = acc ? ACC_C[acc].clone().multiplyScalar(1.9)
       : new THREE.Color(0.55 + 0.25 * hk, 0.8 + 0.12 * hk, 1.0).lerp(new THREE.Color(1.0, 0.84, 0.58), ck * 0.45)
         .multiplyScalar(0.34 * (0.7 + 0.6 * hk) * (1 + 0.35 * ck) * (H < 12 ? 0.6 : 1));
@@ -353,20 +351,19 @@ function buildBuildings(city, U) {
   const aoMesh = new THREE.Mesh(ag, new THREE.ShaderMaterial({
     uniforms: U, transparent: true, depthWrite: false, side: THREE.DoubleSide,
     blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.ZeroFactor, blendDst: THREE.SrcColorFactor,
-    vertexShader: `uniform float uReveal; attribute float aT; attribute vec2 aC; varying float vT; varying float vG;
-      void main(){ vT = aT; vG = smoothstep(uReveal, uReveal - 260.0, length(aC)); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    vertexShader: `${GLSL_COMMON} attribute float aT; attribute vec2 aC; varying float vT; varying float vG;
+      void main(){ vT = aT; vG = riseAt(aC); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
     fragmentShader: `varying float vT; varying float vG;
       void main(){ float f = mix(0.18, 1.0, smoothstep(0.0, 1.0, vT)); gl_FragColor = vec4(vec3(mix(1.0, f, vG)), 1.0); }`,
   }));
   aoMesh.renderOrder = 1;
 
   towers.sort((a, b) => b.h - a.h);
-  return { mesh, edges, ao: aoMesh, towers, count: aTop.length ? city.buildings.length : 0 };
+  return { mesh, edges, ao: aoMesh, towers };
 }
 
 // ---------------------------------------------------------------- roads
 const ROAD_W = { motorway: 18, trunk: 16, primary: 12, secondary: 9, tertiary: 7, residential: 4.5, unclassified: 4.5, living_street: 3.5, service: 2.5 };
-const ROAD_CLS = { motorway: 0, trunk: 0, primary: 0, secondary: 1, tertiary: 2, residential: 3, unclassified: 3, living_street: 3, service: 4 };
 
 const ROAD_VS = /* glsl */ `
 attribute float aU; attribute float aM; attribute float aCls; attribute vec2 aWid; attribute vec2 aLane; attribute vec2 aMed;
@@ -384,7 +381,6 @@ void main(){
 // Glow lives on the outer edge lines; lane interiors stay dark so vehicle lights pop.
 const ROAD_FS = /* glsl */ `
 ${GLSL_COMMON}
-uniform float uReveal;
 varying vec3 vW; varying float vU; varying float vM; varying float vCls; varying vec2 vWid; varying vec2 vLane; varying vec2 vMed;
 float hline(float x, float c, float wpx, float px){ return 1.0 - smoothstep(wpx * 0.5 * px, (wpx * 0.5 + 1.0) * px, abs(x - c)); }
 void main(){
@@ -454,7 +450,7 @@ void main(){
   // radar scan wave
   vec2 sw = scanWave(d);
   col += vec3(0.4,0.95,1.0) * (sw.x * 1.2 + sw.y * 0.05) * surf;
-  col *= edgeFade(vW) * smoothstep(uReveal + 50.0, uReveal - 150.0, d);
+  col *= edgeFade(vW) * groundReveal(d);
   gl_FragColor = vec4(addFog(col, vW), 1.0);
 }`;
 const maxBlend = () => ({
@@ -464,8 +460,10 @@ const maxBlend = () => ({
 });
 
 const LANE_W = 3.2, SHOULDER = 1.0;
-/** carriageway width (m): from OSM lanes when tagged, else by class */
+/** carriageway width (m) of a city.json road: from OSM lanes when tagged, else by class */
 export const roadWidth = (r) => (r.l ? r.l * LANE_W + SHOULDER : (ROAD_W[r.t] ?? 3));
+/** total lane count of a city.json road: OSM lanes when tagged, else what fits (two-way: at least 2) */
+export const laneCount = (r, oneway = !!r.o) => r.l || Math.max(oneway ? 1 : 2, Math.round(roadWidth(r) / LANE_W));
 
 // Pair one-way segments with an antiparallel one-way twin of the same name 5-40 m away
 // (dual carriageways). Returns per-road arrays of { side, half } per segment, or null.
@@ -473,7 +471,7 @@ function findMedians(city) {
   const CELL = 50, grid = new Map();
   const segs = [];
   city.roads.forEach((r, ri) => {
-    if (!r.o || !r.n || (ROAD_CLS[r.t] ?? 4) > 3) return;
+    if (!r.o || !r.n || roadClass(r.t) > 3) return;
     const p = r.p;
     for (let i = 0; i + 3 < p.length; i += 2) {
       const ax = p[i], az = p[i + 1], bx = p[i + 2], bz = p[i + 3];
@@ -532,7 +530,7 @@ function findConnectors(city) {
   });
   const conn = new Set();
   city.roads.forEach((r, ri) => {
-    if ((ROAD_CLS[r.t] ?? 4) > 2 || r.p.length < 4 || len(r.p) > 40) return;
+    if (roadClass(r.t) > 2 || r.p.length < 4 || len(r.p) > 40) return;
     const p = r.p, n = p.length;
     const dirs = [[p[0], p[1], p[2] - p[0], p[3] - p[1]], [p[n - 2], p[n - 1], p[n - 4] - p[n - 2], p[n - 3] - p[n - 1]]];
     let continues = false;
@@ -555,12 +553,11 @@ function buildRoads(city, U) {
   let vi = 0;
   const roads = [];
   const medians = findMedians(city);
-  let paired = 0;
   city.roads.forEach((r, ri) => {
     const w = roadWidth(r);
-    const cls = ROAD_CLS[r.t] ?? 4;
+    const cls = roadClass(r.t);
     const hw = w / 2, ow = cls <= 3 ? hw + 3 : hw; // sidewalk band outside the carriageway
-    const lanes = r.l ?? (r.o ? Math.max(1, Math.round(w / LANE_W)) : Math.max(2, Math.round(w / LANE_W)));
+    const lanes = laneCount(r);
     const y = 0.25 + (4 - cls) * 0.06;
     const pts = toPts(r.p);
     const med = medians.get(ri);
@@ -574,7 +571,6 @@ function buildRoads(city, U) {
       if (Math.hypot(x0, z0) > RADIUS && Math.hypot(x1, z1) > RADIUS) { u += len; continue; }
       const tx = dx / len, tz = dz / len;
       const mi = med && med[i];
-      if (mi) paired++;
       // asymmetric extents: the median side reaches the middle of the island, the other the sidewalk
       const extP = mi && mi.side > 0 ? Math.max(mi.half, hw) : ow;
       const extN = mi && mi.side < 0 ? Math.max(mi.half, hw) : ow;
@@ -604,8 +600,6 @@ function buildRoads(city, U) {
   g.setIndex(idx);
   const mesh = new THREE.Mesh(g, new THREE.ShaderMaterial({ uniforms: U, vertexShader: ROAD_VS, fragmentShader: ROAD_FS, ...maxBlend() }));
   mesh.renderOrder = 2;
-  mesh.userData.pairedSegments = paired;
-  mesh.userData.connectors = connectors.size;
   return { mesh, roads };
 }
 
@@ -614,10 +608,14 @@ function buildCrosswalks(city, U) {
   const pos = [], uv = [];
   const nodes = new Map();
   for (const r of city.roads) {
-    const cls = ROAD_CLS[r.t] ?? 4;
-    if (cls > 3) continue;
+    if (roadClass(r.t) > 3) continue;
     const pts = toPts(r.p);
-    pts.forEach((p, i) => nodes.set(p[0] + ',' + p[1], (nodes.get(p[0] + ',' + p[1]) || []).concat([[r, pts, i]])));
+    pts.forEach((p, i) => {
+      const k = p[0] + ',' + p[1];
+      let at = nodes.get(k);
+      if (!at) nodes.set(k, (at = []));
+      at.push([r, pts, i]);
+    });
   }
   for (const s of city.signals || []) {
     if (Math.hypot(s.x, s.z) > RADIUS * 0.95) continue;
@@ -648,13 +646,13 @@ function buildCrosswalks(city, U) {
     uniforms: U, ...maxBlend(),
     vertexShader: `attribute vec2 aUv; varying vec2 vUv; varying vec3 vW; void main(){ vUv = aUv; vec4 w = modelMatrix * vec4(position,1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
     fragmentShader: /* glsl */ `${GLSL_COMMON}
-      uniform float uReveal; varying vec2 vUv; varying vec3 vW;
+      varying vec2 vUv; varying vec3 vW;
       void main(){
         float px = max(fwidth(vUv.y), 1e-4);
         float stripe = smoothstep(0.5 - px, 0.5 + px, abs(fract(vUv.y / 1.2) - 0.5) * 2.0);
         float fade = smoothstep(2.0, 0.6, px * 10.0);           // only once the stripes resolve
         vec3 col = vec3(0.75,0.82,0.95) * 0.085 * stripe * (1.0 - smoothstep(0.8, 1.0, abs(vUv.x))) * fade;
-        col *= smoothstep(uReveal + 50.0, uReveal - 150.0, length(vW.xz));
+        col *= groundReveal(length(vW.xz));
         gl_FragColor = vec4(addFog(col, vW), 1.0);
       }`,
   }));
@@ -663,9 +661,6 @@ function buildCrosswalks(city, U) {
 }
 
 // ---------------------------------------------------------------- water & parks
-const FLAT_VS = /* glsl */ `
-varying vec3 vW;
-void main(){ vec4 w = modelMatrix * vec4(position,1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`;
 const WATER_FS = /* glsl */ `
 ${GLSL_COMMON}
 varying vec3 vW;
@@ -715,8 +710,11 @@ void main(){
     float on = step(0.0, s);
     float spireK = smoothstep(0.0, 80.0, y) * (1.0 - smoothstep(880.0, 1000.0, y));
     float beamK = smoothstep(960.0, 1100.0, y) * exp(-max(y - 980.0, 0.0) / 3000.0);
-    float spireHit = exp(-lat / (28.0 + s * 0.012));
-    float beamHit = exp(-lat / (9.0 + s * 0.006));
+    // s < 0 (closest approach behind the water) is masked by 'on'; clamp it so the widths stay
+    // positive there (9 + s * 0.006 hits 0 at s = -1500 m: inf * 0 = NaN)
+    float sp = max(s, 0.0);
+    float spireHit = exp(-lat / (28.0 + sp * 0.012));
+    float beamHit = exp(-lat / (9.0 + sp * 0.006));
     vec3 refl = vec3(0.25,0.7,1.25) * spireK * spireHit * 0.7 + vec3(0.45,0.85,1.5) * beamK * beamHit * 1.6;
     col += refl * on * (0.25 + 0.75 * bands);
   }
@@ -776,9 +774,9 @@ function buildWater(city, U) {
   all.set(pos); all.set(poly.attributes.position.array, pos.length);
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(all, 3));
-  const water = new THREE.Mesh(g, new THREE.ShaderMaterial({ uniforms: U, vertexShader: FLAT_VS, fragmentShader: WATER_FS, side: THREE.DoubleSide }));
+  const water = new THREE.Mesh(g, new THREE.ShaderMaterial({ uniforms: U, vertexShader: VS_WORLD, fragmentShader: WATER_FS, side: THREE.DoubleSide }));
   const parks = new THREE.Mesh(polysToGeometry(city.parks.map((p) => p.p), 0.1),
-    new THREE.ShaderMaterial({ uniforms: U, vertexShader: FLAT_VS, fragmentShader: PARK_FS, side: THREE.DoubleSide }));
+    new THREE.ShaderMaterial({ uniforms: U, vertexShader: VS_WORLD, fragmentShader: PARK_FS, side: THREE.DoubleSide }));
 
   // ground linework: riverbanks (cyan) and park borders (green), as crisp screen-space lines
   const L = lineSet();
@@ -877,7 +875,7 @@ void main(){
 function buildGround(U) {
   const g = new THREE.PlaneGeometry(8000, 8000, 1, 1);
   g.rotateX(-Math.PI / 2);
-  const m = new THREE.Mesh(g, new THREE.ShaderMaterial({ uniforms: U, vertexShader: FLAT_VS, fragmentShader: GROUND_FS }));
+  const m = new THREE.Mesh(g, new THREE.ShaderMaterial({ uniforms: U, vertexShader: VS_WORLD, fragmentShader: GROUND_FS }));
   m.renderOrder = -1;
   return m;
 }

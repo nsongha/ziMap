@@ -4,11 +4,9 @@
 //   node scripts/fetch-osm.mjs --road-tags-only   -> only (re)bake oneway/lanes tags onto the existing roads
 //                                                  (matched by exact baked geometry, everything else byte-stable)
 import { readFileSync, writeFileSync } from 'node:fs';
+import { ORIGIN, project, roadClass } from '../src/util.js'; // the app's own projection + road classes
 
-const LAT0 = 10.7716, LON0 = 106.7044; // Bitexco = scene origin (the "Central Spire")
-const BBOX = [10.7556, 106.6880, 10.7876, 106.7208]; // S, W, N, E (~1.75 km around origin)
-const KX = 111320 * Math.cos((LAT0 * Math.PI) / 180);
-const KZ = 110540;
+const BBOX = [10.7556, 106.6880, 10.7876, 106.7208]; // S, W, N, E (~1.75 km around ORIGIN, the "Central Spire")
 const SIGNALS_ONLY = process.argv.includes('--signals-only');
 const ROADTAGS_ONLY = process.argv.includes('--road-tags-only');
 const HW_RE = '^(motorway|trunk|primary|secondary|tertiary|residential|unclassified|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link|living_street|service)$';
@@ -48,7 +46,7 @@ for (let attempt = 0; attempt < 6 && !data; attempt++) {
 if (!data) throw new Error('All Overpass mirrors failed');
 
 const r1 = (v) => Math.round(v * 10) / 10;
-const P = (g) => g.flatMap((p) => [r1((p.lon - LON0) * KX), r1(-(p.lat - LAT0) * KZ)]);
+const P = (g) => g.flatMap((p) => project(p.lat, p.lon).map(r1));
 
 // oneway / lanes -> compact road fields (only when tagged)
 function roadTags(t, road) {
@@ -83,7 +81,7 @@ if (ROADTAGS_ONLY) {
 } else if (SIGNALS_ONLY) {
   out = JSON.parse(readFileSync(CITY, 'utf8'));
 } else {
-  out = { origin: [LAT0, LON0], buildings: [], roads: [], water: [], rivers: [], parks: [] };
+  out = { origin: [ORIGIN.lat, ORIGIN.lon], buildings: [], roads: [], water: [], rivers: [], parks: [] };
   for (const el of data.elements) {
     if (el.type !== 'way' || !el.geometry) continue;
     const t = el.tags || {};
@@ -105,49 +103,48 @@ if (ROADTAGS_ONLY) {
 }
 
 if (!ROADTAGS_ONLY) {
-// ---- traffic signals: snap to the nearest road node, merge per intersection, name by crossing roads
-const CLS = { motorway: 0, trunk: 0, primary: 0, secondary: 1, tertiary: 2, residential: 3, unclassified: 3, living_street: 3, service: 4 };
-const roadNodes = []; // [x, z, roadIndex]
-out.roads.forEach((r, ri) => { for (let i = 0; i < r.p.length; i += 2) roadNodes.push([r.p[i], r.p[i + 1], ri]); });
-const raw = data.elements.filter((el) => el.type === 'node' && el.tags?.highway === 'traffic_signals');
-const snapped = [];
-for (const el of raw) {
-  const x = (el.lon - LON0) * KX, z = -(el.lat - LAT0) * KZ;
-  let best = null, bd = 30 * 30; // only snap within 30 m
-  for (const n of roadNodes) {
-    if ((CLS[out.roads[n[2]].t] ?? 4) > 3) continue; // ignore service alleys
-    const d = (n[0] - x) ** 2 + (n[1] - z) ** 2;
-    if (d < bd) { bd = d; best = n; }
+  // ---- traffic signals: snap to the nearest road node, merge per intersection, name by crossing roads
+  const roadNodes = []; // [x, z, roadIndex]
+  out.roads.forEach((r, ri) => { for (let i = 0; i < r.p.length; i += 2) roadNodes.push([r.p[i], r.p[i + 1], ri]); });
+  const raw = data.elements.filter((el) => el.type === 'node' && el.tags?.highway === 'traffic_signals');
+  const snapped = [];
+  for (const el of raw) {
+    const [x, z] = project(el.lat, el.lon);
+    let best = null, bd = 30 * 30; // only snap within 30 m
+    for (const n of roadNodes) {
+      if (roadClass(out.roads[n[2]].t) > 3) continue; // ignore service alleys
+      const d = (n[0] - x) ** 2 + (n[1] - z) ** 2;
+      if (d < bd) { bd = d; best = n; }
+    }
+    if (best) snapped.push({ x: best[0], z: best[1] });
   }
-  if (best) snapped.push({ x: best[0], z: best[1] });
-}
-// one signal per intersection: OSM often tags every approach separately
-const merged = [];
-for (const s of snapped) {
-  const m = merged.find((o) => Math.hypot(o.x - s.x, o.z - s.z) < 28);
-  if (m) { m.k++; m.sx += s.x; m.sz += s.z; } else merged.push({ x: s.x, z: s.z, sx: s.x, sz: s.z, k: 1 });
-}
-const signals = merged.map((m) => {
-  // re-snap the cluster centre to a road node, then collect the names of roads passing within 18 m
-  const cx = m.sx / m.k, cz = m.sz / m.k;
-  let best = null, bd = Infinity;
-  for (const n of roadNodes) {
-    if ((CLS[out.roads[n[2]].t] ?? 4) > 3) continue;
-    const d = (n[0] - cx) ** 2 + (n[1] - cz) ** 2;
-    if (d < bd) { bd = d; best = n; }
+  // one signal per intersection: OSM often tags every approach separately
+  const merged = [];
+  for (const s of snapped) {
+    const m = merged.find((o) => Math.hypot(o.x - s.x, o.z - s.z) < 28);
+    if (m) { m.k++; m.sx += s.x; m.sz += s.z; } else merged.push({ x: s.x, z: s.z, sx: s.x, sz: s.z, k: 1 });
   }
-  const names = new Map(); // name -> class (best)
-  for (const n of roadNodes) {
-    const r = out.roads[n[2]];
-    if (!r.n || Math.hypot(n[0] - best[0], n[1] - best[1]) > 18) continue;
-    const c = CLS[r.t] ?? 4;
-    if (!names.has(r.n) || names.get(r.n) > c) names.set(r.n, c);
-  }
-  const top = [...names.entries()].sort((a, b) => a[1] - b[1]).slice(0, 2).map((e) => e[0]);
-  return { x: best[0], z: best[1], n: top.length ? top.join(' × ') : undefined };
-});
-out.signals = signals;
-console.log(`signals: ${raw.length} OSM nodes -> ${snapped.length} snapped -> ${signals.length} intersections`);
+  const signals = merged.map((m) => {
+    // re-snap the cluster centre to a road node, then collect the names of roads passing within 18 m
+    const cx = m.sx / m.k, cz = m.sz / m.k;
+    let best = null, bd = Infinity;
+    for (const n of roadNodes) {
+      if (roadClass(out.roads[n[2]].t) > 3) continue;
+      const d = (n[0] - cx) ** 2 + (n[1] - cz) ** 2;
+      if (d < bd) { bd = d; best = n; }
+    }
+    const names = new Map(); // name -> class (best)
+    for (const n of roadNodes) {
+      const r = out.roads[n[2]];
+      if (!r.n || Math.hypot(n[0] - best[0], n[1] - best[1]) > 18) continue;
+      const c = roadClass(r.t);
+      if (!names.has(r.n) || names.get(r.n) > c) names.set(r.n, c);
+    }
+    const top = [...names.entries()].sort((a, b) => a[1] - b[1]).slice(0, 2).map((e) => e[0]);
+    return { x: best[0], z: best[1], n: top.length ? top.join(' × ') : undefined };
+  });
+  out.signals = signals;
+  console.log(`signals: ${raw.length} OSM nodes -> ${snapped.length} snapped -> ${signals.length} intersections`);
 }
 
 writeFileSync(CITY, JSON.stringify(out));

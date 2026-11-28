@@ -10,24 +10,19 @@
 // leaders (carriageway-major, position-minor), one pass of IDM, one pass writing the interleaved
 // instance buffer. HUD aggregates (density grid, hotspots, tint) run at 1-4 Hz.
 //
-// Lane geometry matches city.js road rendering (lane width 3.2 m, centre-based): a road is
-// l * 3.2 + 1 m wide around the OSM centreline. One-way: l lanes spread evenly over the width.
-// Two-way: a centre line; each direction owns its half, split into floor(l / 2) lanes (min 1).
+// Lane geometry is shared with the city.js road rendering (roadWidth / laneCount): one-way roads
+// spread their lanes evenly over the width; two-way roads have a centre line and each direction
+// owns its half, split into floor(lanes / 2) lanes (min 1).
 import * as THREE from 'three';
-import { GLSL_COMMON, RADIUS } from './util.js';
+import { GLSL_COMMON, RADIUS, ascii, mulberry32, roadClass, smoothstep } from './util.js';
+import { laneCount, roadWidth } from './city.js';
 
 // ---------------------------------------------------------------- tuning
-const CLS = { motorway: 0, trunk: 0, primary: 0, secondary: 1, tertiary: 2, residential: 3, unclassified: 3, living_street: 3 };
 const TYPE = { motorway: 0, trunk: 0, primary: 1, secondary: 2, tertiary: 3, residential: 4, unclassified: 4, living_street: 4 };
 const TYPE_NAMES = ['trunk', 'primary', 'secondary', 'tertiary', 'residential'];
 const VMAX = [12.5, 10.5, 8.5, 6.2];            // m/s free speed by class (urban Saigon)
 const DENS = [1 / 20, 1 / 50, 1 / 150, 1 / 420]; // vehicles per carriageway-metre at spawn (per lane of a 1-lane road)
 const PREF = [2.6, 2.0, 1.1, 0.5];               // junction preference by class
-// carriageway geometry, identical to city.js buildRoads: width = lanes * 3.2 + 1 m shoulder (else
-// by class), one-way lanes split the width evenly, two-way roads give each direction half the width
-// split into floor(lanes / 2) lanes (min 1)
-const LANE_W = 3.2, SHOULDER = 1.0;
-const ROAD_W = { motorway: 18, trunk: 16, primary: 12, secondary: 9, tertiary: 7, residential: 4.5, unclassified: 4.5, living_street: 3.5 };
 const STOP_BACK = 10;                            // m: stop line before the junction node
 const SIG_R = 25;                                // m: signal -> graph nodes radius
 const DOMAIN = RADIUS * 1.04;
@@ -38,9 +33,8 @@ const HERO_BACK = 7;                             // m: hero obstacle, centre to 
 // kinds: 0 motorbike, 1 car, 2 bus
 const K_LEN = [1.9, 4.4, 11.5], K_W = [0.8, 1.8, 2.5], K_S0 = [0.7, 2.0, 2.8], K_T = [0.55, 1.1, 1.5], K_A = [2.6, 2.0, 1.1], K_B = [3.2, 2.8, 2.2];
 const K_Y = [0.95, 0.75, 1.3];
+const glf = (v) => (Number.isInteger(v) ? v.toFixed(1) : String(v)); // JS number -> GLSL float literal
 
-const smooth = (a, b, x) => { const k = Math.min(1, Math.max(0, (x - a) / (b - a))); return k * k * (3 - 2 * k); };
-const ascii = (s) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D').toUpperCase();
 
 // ---------------------------------------------------------------- graph
 function buildGraph(city) {
@@ -58,65 +52,21 @@ function buildGraph(city) {
     return id;
   };
 
-  const ways = city.roads.filter((r) => r.t in CLS);
-  const hasTags = ways.some((r) => 'o' in r || 'l' in r);
-  // per way: travel direction relative to the drawing (0 two-way, 1 forward, -1 reversed) and
-  // lanes forward / backward relative to the drawing
-  const wayDir = new Map();
-  if (hasTags) {
-    for (const r of ways) wayDir.set(r, r.o === 1 ? 1 : r.o === -1 ? -1 : 0);
-  } else {
-    // fallback heuristic: split carriageways = a same-named way running antiparallel 5-40 m to the
-    // side (each carriageway is drawn in its travel direction) + roundabout rings by name
-    const byName = new Map();
-    ways.forEach((r) => { if (r.n) { let a = byName.get(r.n); if (!a) byName.set(r.n, (a = [])); a.push(r); } });
-    const ring = /^(Công trường|Ngã (sáu|bảy|tư|năm)|Vòng xoay|Bùng binh)/i;
-    for (const r of ways) {
-      wayDir.set(r, 0);
-      if (!r.n) continue;
-      if (ring.test(r.n)) { wayDir.set(r, 1); continue; }
-      if (CLS[r.t] > 1) continue;
-      const mates = byName.get(r.n);
-      if (mates.length < 2) continue;
-      const p = r.p, n = p.length / 2;
-      if (n < 2) continue;
-      let hits = 0, tries = 0;
-      for (const f of [0.25, 0.5, 0.75]) {
-        const i = Math.min(n - 2, Math.floor(f * (n - 1)));
-        const x = (p[2 * i] + p[2 * i + 2]) / 2, z = (p[2 * i + 1] + p[2 * i + 3]) / 2;
-        let dx = p[2 * i + 2] - p[2 * i], dz = p[2 * i + 3] - p[2 * i + 1];
-        const l = Math.hypot(dx, dz); if (l < 1) continue;
-        dx /= l; dz /= l; tries++;
-        let best = Infinity, bdot = 0;
-        for (const o of mates) {
-          if (o === r) continue;
-          const q = o.p;
-          for (let k = 0; k + 3 < q.length; k += 2) {
-            const ax = q[k], az = q[k + 1], bx = q[k + 2], bz = q[k + 3];
-            const ex = bx - ax, ez = bz - az, el = ex * ex + ez * ez;
-            if (el < 1) continue;
-            const tt = Math.max(0, Math.min(1, ((x - ax) * ex + (z - az) * ez) / el));
-            const d = (ax + ex * tt - x) ** 2 + (az + ez * tt - z) ** 2;
-            if (d < best) { best = d; bdot = (ex * dx + ez * dz) / Math.sqrt(el); }
-          }
-        }
-        if (best > 25 && best < 1600 && bdot < -0.8) hits++;
-      }
-      if (tries && hits >= Math.min(2, tries)) wayDir.set(r, 1);
-    }
-  }
+  // drivable roads only (no service alleys); travel direction relative to the drawing comes from
+  // the OSM oneway tag: 0 two-way, 1 forward, -1 reversed
+  const ways = city.roads.filter((r) => roadClass(r.t) <= 3);
+  const wayDir = new Map(ways.map((r) => [r, r.o === 1 ? 1 : r.o === -1 ? -1 : 0]));
   let oneways = 0;
   const wayN = new Map(), wayLW = new Map(), wayOff = new Map();
   for (const r of ways) {
     const dir = wayDir.get(r);
-    const w = r.l ? r.l * LANE_W + SHOULDER : ROAD_W[r.t];
+    const w = roadWidth(r);
     if (dir !== 0) {
-      const n = r.l ? r.l : Math.max(1, Math.round(w / LANE_W));
+      const n = laneCount(r, true);
       wayN.set(r, n); wayLW.set(r, w / n); wayOff.set(r, 0);
       oneways++;
     } else {
-      const lanes = r.l ? r.l : Math.max(2, Math.round(w / LANE_W));
-      const n = Math.max(1, Math.floor(lanes / 2));
+      const n = Math.max(1, Math.floor(laneCount(r, false) / 2));
       wayN.set(r, n); wayLW.set(r, w / 2 / n); wayOff.set(r, w / 4);
     }
   }
@@ -125,7 +75,7 @@ function buildGraph(city) {
   const segA = [], segB = [], segC = [], segT = [], segDir = [], segSub = [], segLW = [], segOff = [], segN = [];
   const seen = new Set();
   for (const r of ways) {
-    const cls = CLS[r.t], typ = TYPE[r.t], dir = wayDir.get(r), nsub = wayN.get(r), lw = wayLW.get(r), off = wayOff.get(r), p = r.p;
+    const cls = roadClass(r.t), typ = TYPE[r.t], dir = wayDir.get(r), nsub = wayN.get(r), lw = wayLW.get(r), off = wayOff.get(r), p = r.p;
     let prev = -1;
     for (let k = 0; k < p.length; k += 2) {
       const x = p[k], z = p[k + 1];
@@ -145,7 +95,7 @@ function buildGraph(city) {
   const NN = nX.length, NS = segA.length;
   const inc = Array.from({ length: NN }, () => []);
   for (let s = 0; s < NS; s++) { inc[segA[s]].push(s); inc[segB[s]].push(s); }
-  return { nX, nZ, NN, NS, segA, segB, segC, segT, segDir, segSub, segLW, segOff, segN, inc, oneways, hasTags };
+  return { nX, nZ, NN, NS, segA, segB, segC, segT, segDir, segSub, segLW, segOff, segN, inc, oneways };
 }
 
 // ---------------------------------------------------------------- build
@@ -379,7 +329,7 @@ export function buildTraffic(city, signals, U) {
   const vTrX = new Float32Array(MAX_V), vTrZ = new Float32Array(MAX_V), vTrDX = new Float32Array(MAX_V), vTrDZ = new Float32Array(MAX_V), vTrL = new Float32Array(MAX_V);
   const vTurn = new Int8Array(MAX_V), vWaitSig = new Uint8Array(MAX_V);
 
-  const rnd = (() => { let a = 0x9e3779b9; return () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; })();
+  const rnd = mulberry32(0x9e3779b9);
 
   function laneW(o, ex, ez, kind) {
     const c = ex * pDX[lStart[o]] + ez * pDZ[lStart[o]];
@@ -520,7 +470,7 @@ export function buildTraffic(city, signals, U) {
     hero.lane = -1;
     if (!heroRoute) return;
     const st = heroRoute.state, hx = st.pos.x, hz = st.pos.z;
-    let dl = Math.hypot(st.dir.x, st.dir.z); if (dl < 1e-6) return;
+    const dl = Math.hypot(st.dir.x, st.dir.z); if (dl < 1e-6) return;
     const hdx = st.dir.x / dl, hdz = st.dir.z / dl;
     const gx = Math.floor((hx + DOMAIN) / GC), gz = Math.floor((hz + DOMAIN) / GC);
     let best = 1e9;
@@ -545,7 +495,7 @@ export function buildTraffic(city, signals, U) {
   const stats = {
     count: N, avgSpeed: 0, avgSpeedKmh: 0, stopped: 0, atRed: 0, flowVehH: 0, congestion: 0,
     // diagnostics
-    ms: 0, msMax: 0, lanes: NL, nodes: NN, oneways: G.oneways, roadTags: G.hasTags, signalsMapped: 0, heroLane: -1,
+    ms: 0, msMax: 0, lanes: NL, nodes: NN, oneways: G.oneways, signalsMapped: 0, heroLane: -1,
   };
   for (let i = 0; i < NSIG; i++) if (approaches[i].length) stats.signalsMapped++;
   const byClass = {};
@@ -599,7 +549,7 @@ export function buildTraffic(city, signals, U) {
       const dEnd = len - s;
       if (o >= 0 && dEnd < 45) {
         const c = endDX(l) * pDX[lStart[o]] + endDZ(l) * pDZ[lStart[o]];
-        const vt = v0 * (1 - 0.6 * smooth(0.6, -0.6, c) - 0.25 * smooth(1, 0.6, c));
+        const vt = v0 * (1 - 0.6 * smoothstep(0.6, -0.6, c) - 0.25 * smoothstep(1, 0.6, c));
         vDes = Math.min(vDes, Math.sqrt(vt * vt + 2.2 * dEnd));
       }
       const r = v / Math.max(vDes, 0.1);
@@ -828,7 +778,7 @@ export function buildTraffic(city, signals, U) {
       // smooth turn through the junction: blend from the previous carriageway's extrapolated end
       const tl = vTrL[i];
       if (tl > 0 && s < tl) {
-        const w = smooth(0, 1, s / tl);
+        const w = smoothstep(0, 1, s / tl);
         const ax = vTrX[i] + vTrDX[i] * s, az = vTrZ[i] + vTrDZ[i] * s;
         x = ax + (x - ax) * w; z = az + (z - az) * w;
         dx = vTrDX[i] + (dx - vTrDX[i]) * w; dz = vTrDZ[i] + (dz - vTrDZ[i]) * w;
@@ -855,15 +805,15 @@ export function buildTraffic(city, signals, U) {
     blending: THREE.CustomBlending, blendEquation: THREE.AddEquation,
     blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
     vertexShader: /* glsl */ `${GLSL_COMMON}
-      uniform float uReveal; uniform vec2 uRes;
+      uniform vec2 uRes;
       attribute vec2 aDir; attribute vec4 aInfo;
       varying vec2 vAx; varying vec4 vGeo; varying vec3 vHead; varying vec3 vTail;
       varying vec3 vMisc; // body alpha, beam length (px), turn
       varying vec2 vKS;   // kind, seed
       void main(){
         float kind = floor(aInfo.y + 0.01); float seed = fract(aInfo.y) * 2.0;
-        float L = kind < 0.5 ? 1.9 : kind < 1.5 ? 4.4 : 11.5;
-        float W = kind < 0.5 ? 0.8 : kind < 1.5 ? 1.8 : 2.5;
+        float L = kind < 0.5 ? ${glf(K_LEN[0])} : kind < 1.5 ? ${glf(K_LEN[1])} : ${glf(K_LEN[2])};
+        float W = kind < 0.5 ? ${glf(K_W[0])} : kind < 1.5 ? ${glf(K_W[1])} : ${glf(K_W[2])};
         vec3 c = position;
         vec3 d3 = vec3(aDir.x, 0.0, aDir.y);
         mat4 VP = projectionMatrix * viewMatrix;
@@ -900,7 +850,7 @@ export function buildTraffic(city, signals, U) {
         float brake = aInfo.x;
         vec3 tail = vec3(1.0, 0.022, 0.008) * (0.7 + 1.5 * brake) * tailK * roadK * (kind < 0.5 ? 0.8 : 1.0);
         // the city grows in with uReveal, melts into the dark at the disc edge and in fog
-        float vis = edgeFade(c) * smoothstep(uReveal, uReveal - 200.0, length(c.xz));
+        float vis = edgeFade(c) * lateReveal(length(c.xz));
         // hdrByDist keeps near vehicles under the bloom threshold; the 1.3 lift near the camera
         // stays below it too (warm-white luminance < 0.8) but keeps them readable in chase
         float nearLift = mix(1.3, 1.0, smoothstep(450.0, 1500.0, depth));
@@ -970,8 +920,7 @@ export function buildTraffic(city, signals, U) {
   const points = new THREE.Points(geo, mat);
   points.frustumCulled = false;
   points.renderOrder = 4;
-  const tmpRes = new THREE.Vector2();
-  points.onBeforeRender = (renderer) => { renderer.getDrawingBufferSize(tmpRes); uRes.value.copy(tmpRes); };
+  points.onBeforeRender = (renderer) => { renderer.getDrawingBufferSize(uRes.value); };
 
   // ---------------------------------------------------------------- congestion tint (1 draw call)
   // A ground ribbon per carriageway; per-carriageway queue state lives in a float texture
@@ -1021,7 +970,6 @@ export function buildTraffic(city, signals, U) {
           gl_Position = projectionMatrix * viewMatrix * w;
         }`,
       fragmentShader: /* glsl */ `${GLSL_COMMON}
-        uniform float uReveal;
         varying vec3 vW; varying vec3 vQ; varying float vS; varying float vSide;
         void main(){
           float k = vQ.r;
@@ -1034,7 +982,7 @@ export function buildTraffic(city, signals, U) {
           float t = clamp((vS - vQ.g) / max(vQ.b - vQ.g, 1.0), 0.0, 1.0);
           vec3 c = mix(vec3(1.0, 0.36, 0.05), vec3(0.95, 0.07, 0.03), t);
           float crawl = 0.85 + 0.15 * sin(vS * 0.35 - uTime * 1.6);
-          float vis = edgeFade(vW) * smoothstep(uReveal, uReveal - 200.0, length(vW.xz));
+          float vis = edgeFade(vW) * lateReveal(length(vW.xz));
           vec3 col = addFog(hdrByDist(c * 0.26 * m * crawl, vW, 0.7), vW) * vis;
           gl_FragColor = vec4(col, 0.35 * m * vis);
         }`,
@@ -1048,7 +996,7 @@ export function buildTraffic(city, signals, U) {
     for (let l = 0; l < NL; l++) {
       const c = qCount[l];
       // need a real queue: several slow vehicles per lane of the carriageway
-      const target = c >= 3 ? smooth(2, 9 * lSub[l] * 0.7 + 2, c) : 0;
+      const target = c >= 3 ? smoothstep(2, 9 * lSub[l] * 0.7 + 2, c) : 0;
       tintK[l] += (target - tintK[l]) * e;
       if (c >= 3) {
         if (tintK[l] < 0.03) { tintA[l] = qMin[l]; tintB[l] = qMax[l]; }
@@ -1099,7 +1047,9 @@ export function buildTraffic(city, signals, U) {
     queueAt(i) { return sigQueue[i] | 0; },
     /** hero route: phase A at on-route signals + the hero as an obstacle (call once) */
     setRoute: setRouteAxes,
-    // ---- dev helpers
+  };
+  // dev-only inspection helpers (window.__dbg.traffic.*); stripped from production builds
+  if (import.meta.env.DEV) Object.assign(api, {
     perf() { const a = Array.from(perf.slice(0, Math.min(perfI, perf.length))).sort((x, y) => x - y); return a.length ? { n: a.length, avg: a.reduce((x, y) => x + y, 0) / a.length, p50: a[a.length >> 1], p95: a[Math.floor(a.length * 0.95)], max: a[a.length - 1] } : null; },
     queueDetail(i) {
       let a = 0, b = 0;
@@ -1151,6 +1101,6 @@ export function buildTraffic(city, signals, U) {
       const sc = approaches.map((ap, i) => ({ i, x: sigList[i].x, z: sigList[i].z, name: sigList[i].name, lanes: ap.length, score: ap.reduce((s, l) => s + (4 - lCls[l]), 0) }));
       return sc.sort((a, b) => b.score - a.score).slice(0, n);
     },
-  };
+  });
   return api;
 }

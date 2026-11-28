@@ -3,7 +3,7 @@
 // with jitter) and act as stop lines for the vehicle. Rendering: 3 draw calls total, all phase
 // colours computed on the GPU from per-signal cycle attributes (same formula as state()).
 import * as THREE from 'three';
-import { GLSL_COMMON, RADIUS, mulberry32 } from './util.js';
+import { GLSL_COMMON, RADIUS, ascii, mulberry32 } from './util.js';
 
 const AMBER = 4;            // s
 const ON_ROUTE_DIST = 11;   // m: signal node within this of the route polyline -> on route
@@ -11,13 +11,10 @@ const STOP_BACK = 11;       // m: stop line sits this far before the signal node
 const LOOKAHEAD = 600;      // m: `ahead` horizon
 const PROGRESSION = 13;     // m/s: design speed of the green wave
 
-const ascii = (s) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D').toUpperCase();
-
 // GLSL twin of state(): aSig = (cycle, offset, green, amber). Phase order: green -> amber -> red.
 const PHASE_GLSL = /* glsl */ `
-vec3 sigColor(vec4 s, out float red){
+vec3 sigColor(vec4 s){
   float ph = mod(uTime + s.y, s.x);
-  red = step(s.z + s.w, ph);
   if (ph < s.z) return vec3(0.08, 1.0, 0.42);
   if (ph < s.z + s.w) return vec3(1.0, 0.52, 0.04);
   return vec3(1.0, 0.05, 0.03);
@@ -104,13 +101,12 @@ export function buildSignals(city, route, U) {
     const pts = new THREE.Points(g, new THREE.ShaderMaterial({
       uniforms: U, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
       vertexShader: /* glsl */ `${GLSL_COMMON} ${PHASE_GLSL}
-        uniform float uReveal;
         attribute vec4 aSig; attribute float aOn; varying vec3 vC;
         void main(){
           vec4 w = modelMatrix * vec4(position, 1.0);
           vec4 mv = viewMatrix * w;
           float dist = length(cameraPosition - w.xyz);
-          float red; vec3 c = sigColor(aSig, red);
+          vec3 c = sigColor(aSig);
           float hot = max(aOn, 1.0 - smoothstep(250.0, 550.0, dist));
           c *= mix(0.4, 2.6, hot);
           c = hdrByDist(c, w.xyz, 0.5);
@@ -156,18 +152,17 @@ export function buildSignals(city, route, U) {
       uniforms: { ...U, ...haloU }, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
       vertexShader: /* glsl */ `${GLSL_COMMON} ${PHASE_GLSL}
         attribute vec2 aUv; attribute vec4 aSig; attribute float aKind; attribute float aIdx;
-        varying vec2 vUv; varying vec3 vW; varying vec3 vC; varying float vKind; varying float vHalo; varying float vRed;
+        varying vec2 vUv; varying vec3 vW; varying vec3 vC; varying float vKind; varying float vHalo;
         uniform float uHaloIdx; uniform float uHaloK;
         void main(){
           vec4 w = modelMatrix * vec4(position, 1.0);
-          float red; vC = sigColor(aSig, red); vRed = red;
+          vC = sigColor(aSig);
           vUv = aUv; vW = w.xyz; vKind = aKind;
           vHalo = (abs(aIdx - uHaloIdx) < 0.5 ? 1.0 : 0.0) * uHaloK;
           gl_Position = projectionMatrix * viewMatrix * w;
         }`,
       fragmentShader: /* glsl */ `${GLSL_COMMON}
-        uniform float uReveal;
-        varying vec2 vUv; varying vec3 vW; varying vec3 vC; varying float vKind; varying float vHalo; varying float vRed;
+        varying vec2 vUv; varying vec3 vW; varying vec3 vC; varying float vKind; varying float vHalo;
         void main(){
           vec3 col;
           if (vKind < 0.5) {
@@ -209,9 +204,8 @@ export function buildSignals(city, route, U) {
       uniforms: U, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
       vertexShader: /* glsl */ `${GLSL_COMMON} ${PHASE_GLSL}
         attribute vec4 aSig; varying vec3 vC; varying vec3 vW; varying float vY;
-        void main(){ vec4 w = modelMatrix * vec4(position, 1.0); float red; vC = sigColor(aSig, red); vW = w.xyz; vY = position.y; gl_Position = projectionMatrix * viewMatrix * w; }`,
+        void main(){ vec4 w = modelMatrix * vec4(position, 1.0); vC = sigColor(aSig); vW = w.xyz; vY = position.y; gl_Position = projectionMatrix * viewMatrix * w; }`,
       fragmentShader: /* glsl */ `${GLSL_COMMON}
-        uniform float uReveal;
         varying vec3 vC; varying vec3 vW; varying float vY;
         void main(){ vec3 c = vC * (0.15 + 0.6 * smoothstep(1.0, 7.0, vY)); c *= step(length(vW.xz), uReveal - 200.0); gl_FragColor = vec4(addFog(hdrByDist(c, vW, 0.6), vW), 1.0); }`,
     })));

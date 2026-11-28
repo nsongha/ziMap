@@ -2,7 +2,7 @@
 // profile (canvas injected into .elev-chart), place sparkline (SVG) and the 24 h weather
 // curve (SVG markup for the template). Hairlines are 1 device px, labels tiny mono, data
 // crisp; glow is reserved for the live point.
-import { fit2d, offscreen, PAL, rgba, label, hline, vline, rampCss, clamp, timed } from './common.js';
+import { fit2d, offscreen, PAL, rgba, label, hline, vline, rampCss, timed } from './common.js';
 
 const TAU = Math.PI * 2;
 const glowCache = new Map();
@@ -284,6 +284,5 @@ export function wxCurveSVG(F, W, H, ic, pad) {
     <path class="w-wx-area" d="${d}L${x1},${base}L${x0},${base}Z"/><path class="w-wx-line" d="${d}"/>
     <line class="w-wx-now" x1="${nx}" x2="${nx}" y1="2" y2="${H}"/>${dots}
     <circle class="w-wx-live" cx="${nx.toFixed(1)}" cy="${ny.toFixed(1)}" r="2.2"/>${labels}</svg>
-    <div class="wx-hours">${F.map((f, i) => `<div style="left:${(P[i][0] - 20).toFixed(1)}px">${ic(f.icon)}<small>${i ? pad((new Date().getHours() + f.h) % 24) + 'h' : 'NOW'}</small><em>${f.rain}%</em></div>`).join('')}</div>`;
+    <div class="wx-hours">${F.map((f, i) => `<div style="left:${(P[i][0] - 20).toFixed(1)}px">${ic(f.icon)}<small>${i ? pad((new Date().getHours() + f.h) % 24) + 'h' : 'NOW'}</small></div>`).join('')}</div>`;
 }
-export { clamp };

@@ -10,8 +10,7 @@
 // horizontal scan plane sweeps up the body; the projection disc under the car carries
 // rings, ticks, grid and a slow radar sweep. Gentle 3/4-view yaw drift + bob + flicker.
 //
-// API: const holo = createCarHolo(canvas); holo.render(t); holo.wheelScreen()
-//   -> [{ id:'FL'|'FR'|'RL'|'RR', x, y, r, near }] in canvas CSS px (top-left origin)
+// API: const holo = createCarHolo(canvas); holo.render(t); holo.dispose()
 import * as THREE from 'three';
 import { cssSize, hudScale, timed } from './common.js';
 
@@ -347,10 +346,6 @@ void main(){
   });
 }
 
-let last = null;
-/** wheel screen positions of the most recently created hologram */
-export const wheelScreen = () => (last ? last.wheelScreen() : []);
-
 export function createCarHolo(canvas, { mode = 'drift' } = {}) {
   const r = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, premultipliedAlpha: true, powerPreference: 'low-power' });
   r.setClearColor(0x000000, 0);
@@ -454,7 +449,6 @@ export function createCarHolo(canvas, { mode = 'drift' } = {}) {
 
   // ---- animation
   let glitchT = 3 + Math.random() * 5, glitch = 0, lastT = 0;
-  const V = new THREE.Vector3(), C = new THREE.Vector3();
   function render(t) {
     size();
     const dt = Math.min(0.1, Math.max(0, t - lastT)); lastT = t;
@@ -480,30 +474,7 @@ export function createCarHolo(canvas, { mode = 'drift' } = {}) {
     r.render(sc, cam);
   }
 
-  /**
-   * Wheel hubs in canvas CSS pixels (origin top-left of #carview), order FL, FR, RL, RR.
-   * r = projected tyre radius (px); near = that wheel's outer face points at the camera
-   * (unoccluded side); depth = view-space distance (m), smaller = closer.
-   */
-  const NRM = new THREE.Vector3(), TOP = new THREE.Vector3();
-  function wheelScreen() {
-    size();
-    root.updateMatrixWorld();
-    return ['FL', 'FR', 'RL', 'RR'].map((id) => {
-      const w = wheels[id], side = WHEELS[id][1];
-      w.grp.getWorldPosition(V);
-      NRM.set(0, 0, side).transformDirection(root.matrixWorld);
-      C.copy(cam.position).sub(V);
-      const near = NRM.dot(C) > 0, depth = V.clone().applyMatrix4(cam.matrixWorldInverse).z * -1;
-      TOP.copy(V).add(new THREE.Vector3(0, WR, 0)).project(cam);
-      V.project(cam);
-      const x = ((V.x + 1) / 2) * cw, y = ((1 - V.y) / 2) * ch;
-      return { id, x, y, r: Math.abs(y - ((1 - TOP.y) / 2) * ch), near, depth };
-    });
-  }
-
-  const api = { render: timed('car', render), wheelScreen, renderer: r, dispose: () => r.dispose() };
-  last = api;
+  const api = { render: timed('car', render), renderer: r, dispose: () => r.dispose() };
   if (import.meta.env?.DEV) window.__carHolo = api; // dev/debug handle
   return api;
 }

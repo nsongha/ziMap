@@ -1,33 +1,23 @@
-// Round-4 feature panels. Kept out of hud.js so the HUD shell (layout, labels, pages) and the
+// Feature panels, kept out of hud.js so the HUD shell (layout, labels, pages) and the
 // panel internals can evolve separately.
 //
 //   NAV page      SIGNAL AHEAD (countdown, phase ring, GLOSA, next 3)
 //   CITY page     AIR QUALITY · POWER GRID · SAIGON RIVER  |  AIRSPACE RADAR · RF SPECTRUM · SPIRE STRUCTURE
 //   VEHICLE page  POWERTRAIN · ENERGY (hybrid)  |  CHASSIS / TYRES  (+ SIGNAL AHEAD)
+//   CITY + VEH    ROAD NETWORK (live traffic sim)
 //
 // Everything is mock data except what comes from the scene: route progress / speed, the drones
-// (ctx.craft) for the radar, ctx.signals for the traffic lights (with a mock fallback).
-import * as THREE from 'three';
+// (ctx.craft) for the radar, ctx.signals for the traffic lights (with a mock fallback) and
+// ctx.traffic for queues and the road network readout.
 import { ic } from './icons.js';
 import { walker } from './mock.js';
 import './features.css';
 import { trafficQueue, CLASSES } from './trafficLink.js';
+import {
+  pad, clamp, bearingOf, thousands, mmss, arc, ph, seg, gbar, SYNC, LIVE, SIGNAL_COLORS as SIGC,
+  byId, txt, setTf, bar, css, segSet, dash,
+} from './lib.js';
 
-const pad = (n, w = 2) => String(Math.floor(Math.abs(n))).padStart(w, '0');
-const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
-const wrap360 = (a) => ((a % 360) + 360) % 360;
-const bearingOf = (dx, dz) => wrap360((Math.atan2(dx, -dz) * 180) / Math.PI);
-const hex = (n = 4) => Array.from({ length: n }, () => '0123456789ABCDEF'[(Math.random() * 16) | 0]).join('');
-const thousands = (n) => Math.round(n).toLocaleString('en-US');
-const mmss = (s) => `${pad(s / 60)}:${pad(s % 60)}`;
-
-const SYNC = '<span class="sync"><i></i><i></i><i></i><i></i></span>';
-const LIVE = '<span class="tag live">LIVE</span>';
-const ph = (title, id, right = '') => `<header class="ph"><span class="ph-tab"><i class="led"></i><h3>${title}</h3></span><span class="pid">${id}</span><span class="ph-line"></span><span class="ph-r">${right}</span></header>`;
-const seg = (id, n, cls = '') => `<span class="seg ${cls}" id="${id}" style="width:${n * 6 - 2}px" data-n="${n}"><b></b></span>`;
-const gbar = (id, cls = '') => `<span class="gbar ${cls}"><i id="${id}"></i></span>`;
-// 270° arc (bottom-left -> bottom-right, clockwise) around cx,cy
-const arc = (cx, cy, r) => { const k = r * Math.SQRT1_2; return `M${(cx - k).toFixed(2)} ${(cy + k).toFixed(2)}A${r} ${r} 0 1 1 ${(cx + k).toFixed(2)} ${(cy + k).toFixed(2)}`; };
 const polar = (cx, cy, r, f) => { const a = ((135 + f * 270) * Math.PI) / 180; return [cx + Math.cos(a) * r, cy + Math.sin(a) * r]; };
 const hexPath = (cx, cy, r) => Array.from({ length: 6 }, (_, i) => { const a = (Math.PI / 3) * i; return `${i ? 'L' : 'M'}${(cx + Math.cos(a) * r).toFixed(1)} ${(cy + Math.sin(a) * r).toFixed(1)}`; }).join('') + 'Z';
 
@@ -273,18 +263,8 @@ function template() {
 }
 export const FEATURE_HTML = template;
 
-export function createFeatures(root) {
-  const E = new Proxy({}, { get: (o, k) => (o[k] ??= document.getElementById(k)) });
-  const txt = (el, s) => { if (el && el._s !== s) { el._s = s; el.textContent = s; } };
-  const setTf = (el, s) => { if (el && el._tf !== s) { el._tf = s; el.style.transform = s; } };
-  const bar = (el, f) => setTf(el, `scaleX(${clamp(f, 0, 1).toFixed(3)})`);
-  const css = (el, k, v) => { if (el && el['_' + k] !== v) { el['_' + k] = v; el.style.setProperty(k, v); } };
-  const segSet = (el, f) => {
-    if (!el) return;
-    const n = +el.dataset.n, k = Math.round(clamp(f, 0, 1) * n);
-    if (el._k !== k) { el._k = k; el.firstChild.style.clipPath = `inset(0 ${(((n - k) * 6) / (n * 6 - 2)) * 100}% 0 0)`; }
-  };
-  const dash = (el, a, b = 0) => { const s = `${clamp(a, 0, 100).toFixed(1)} 100`, o = (-b).toFixed(1); if (el && (el._d !== s || el._o !== o)) { el._d = s; el._o = o; el.style.strokeDasharray = s; el.style.strokeDashoffset = o; } };
+export function createFeatures() {
+  const E = byId();
   const d7 = (el, d) => {
     if (!el || el._d === d) return;
     el._d = d;
@@ -293,7 +273,6 @@ export function createFeatures(root) {
   };
 
   let ctx = null, roadName = () => '', getTraffic = () => undefined;
-  const V = new THREE.Vector3();
 
   // ---------------------------------------------------------------- air quality
   const pw = Object.fromEntries(POLL.map(([k, , , v, a, b, st]) => [k, walker(v, a, b, st)]));
@@ -559,11 +538,10 @@ export function createFeatures(root) {
     });
     return { ahead: ups[0] || null, upcoming: ups, stopped: false, live: false };
   }
-  const SIGC = { red: '#ff4b4b', amber: '#ffb44d', green: '#3ee89c' };
   let sig = { ahead: null, upcoming: [], stopped: false };
   const qCache = new Map();
   let qT = 0;
-  function queueOf(u, t) {
+  function queueOf(u) {
     if (!u) return null;
     const T = sig.live ? getTraffic() : null;
     if (T?.queueAt) return qCache.get(u.i) ?? null;
@@ -592,7 +570,7 @@ export function createFeatures(root) {
     dash(E['sg-arc'], (st.remain / phaseDur) * 100);
     txt(E['sg-dist'], String(Math.round(a.dist)));
     txt(E['sg-name'], a.name.slice(0, 22));
-    const q0 = queueOf(a, t);
+    const q0 = queueOf(a);
     txt(E['sg-q'], q0 == null ? '--' : String(q0));
     const pos = st.color === 'red' ? st.red - st.remain : st.color === 'green' ? st.red + st.green - st.remain : st.red + st.green + st.amber - st.remain;
     setTf(E['sg-cur'], `translateX(${((pos / st.cycle) * 100).toFixed(1)}%)`);
@@ -629,7 +607,7 @@ export function createFeatures(root) {
       txt(E['sgl-n-' + k], u ? u.name.slice(0, 13) : '--');
       txt(E['sgl-d-' + k], u ? (u.dist >= 1000 ? (u.dist / 1000).toFixed(1) + 'k' : Math.round(u.dist) + 'm') : '');
       txt(E['sgl-t-' + k], u ? pad(Math.ceil(u.st.remain)) : '');
-      const qk = queueOf(u, t);
+      const qk = queueOf(u);
       txt(E['sgl-q-' + k], u && qk != null ? 'Q' + qk : '');
       css(E['sgl-c-' + k], 'background', u ? SIGC[u.st.color] : 'transparent');
     }
@@ -732,9 +710,8 @@ export function createFeatures(root) {
   }
 
   return {
+    /** c: scene context, rn(x, z): road name at a point, getT(): live traffic sim or undefined */
     attach(c, rn, getT) { ctx = c; roadName = rn; getTraffic = getT || (() => undefined); },
-    get signal() { return sig; },
-    car,
     /** 10 Hz: live countdowns */
     fast(t, info) { return signalUpdate(t, info.speed); },
     /** 5 Hz: data panels (only the visible page writes to the DOM) */

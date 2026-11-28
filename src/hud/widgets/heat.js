@@ -12,9 +12,9 @@
 // (resampled + lightly blended with the road base) and is only rebuilt when density.version
 // changes; hotspots then come from traffic.hotspots with their real road names.
 import { fit2d, offscreen, PAL, rgba, label, hline, vline, RAMP, rampCss, clamp, timed } from './common.js';
+import { roadName as ascii } from '../lib.js';
 
 const LEVELS = [0.3, 0.5, 0.7, 0.86];
-const ascii = (s) => (s || '').replace(/^Hẻm\b/i, 'Alley').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D').toUpperCase();
 
 export function createHeat(canvas) {
   let roads = null, R = 1550, samples = null, sampleRoad = null, names = [];

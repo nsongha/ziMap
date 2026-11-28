@@ -7,6 +7,9 @@
 // The CSS box is tracked with a ResizeObserver (no forced layout per frame); the HUD
 // scale is parsed from #hud's inline transform (a string compare per call).
 import './widgets.css';
+import { clamp } from '../lib.js';
+
+export { clamp };
 
 export const PAL = {
   c: '#59d3ff', cRGB: '89,211,255',
@@ -148,9 +151,6 @@ export function label(g, s, x, y, { size = 7, color = PAL.mid, align = 'left', b
 /** hairline (1 device px) horizontal / vertical rules, snapped */
 export function hline(st, x0, x1, y, color) { const { g, k } = st; g.fillStyle = color; g.fillRect(x0, Math.round(y * k) / k, x1 - x0, 1 / k); }
 export function vline(st, x, y0, y1, color) { const { g, k } = st; g.fillStyle = color; g.fillRect(Math.round(x * k) / k, y0, 1 / k, y1 - y0); }
-
-export const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
-export const smooth = (a, b, v) => { const t = clamp((v - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 
 // dev-only per-widget cost: window.__wPerf[name] = last 120 call durations (ms)
 const WP = import.meta.env?.DEV ? (window.__wPerf = {}) : null;
