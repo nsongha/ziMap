@@ -1,6 +1,7 @@
 // Turns the baked OSM json into a neon hologram city:
-// extruded buildings (+ glowing edges), road ribbons with long-exposure traffic,
-// rivers/water, parks and a gridded radar ground.
+// extruded buildings with crisp screen-space outlines, a colour-coded road network
+// (edge lines, centre marks, curbs, crosswalks), a deep reflective river, parks and a
+// cartographic ground (contours, graticule, contact shadows, warm core).
 import * as THREE from 'three';
 import { GLSL_COMMON, RADIUS, mulberry32 } from './util.js';
 
@@ -11,6 +12,7 @@ const toPts = (flat) => {
   for (let i = 0; i < flat.length; i += 2) pts.push([flat[i], flat[i + 1]]);
   return pts;
 };
+const sm = (a, b, x) => { const k = Math.min(1, Math.max(0, (x - a) / (b - a))); return k * k * (3 - 2 * k); };
 const centroid = (pts) => {
   let x = 0, z = 0;
   for (const p of pts) { x += p[0]; z += p[1]; }
@@ -49,26 +51,57 @@ void main(){
   float hn = clamp(vUv.y / max(vTop, 1.0), 0.0, 1.0);
   float acc = step(0.5, vAcc);
   vec3 tint = accentTint(vAcc, vSeed);
-  vec3 col = mix(vec3(0.0022,0.0035,0.007), vec3(0.004,0.008,0.016), hn);
+  float core = 1.0 - smoothstep(250.0, 800.0, d);
+  // blue-black body palette with a per-building hue/value offset (navy / ink / teal / indigo)
+  float hs = fract(vSeed * 7.77), vs = fract(vSeed * 3.31);
+  vec3 base = hs < 0.4 ? vec3(0.010,0.017,0.042) : hs < 0.65 ? vec3(0.008,0.013,0.030)
+            : hs < 0.85 ? vec3(0.005,0.021,0.032) : vec3(0.015,0.012,0.042);
+  base *= 0.7 + 0.6 * vs;
+  // aerial perspective by camera distance: far buildings lighten upward into a hazy blue and
+  // recede; near ones darken upward and read as solid silhouettes in front of them
+  float far = smoothstep(450.0, 1800.0, length(cameraPosition - vW));
+  vec3 bottom = base * mix(1.0, 0.8, far);
+  vec3 top = mix(base * 0.5, base * 1.5 + vec3(0.008, 0.02, 0.045), far);
+  vec3 col = mix(bottom, top, hn) * (0.85 + 0.45 * core);
+  // key light: walls separate by orientation, roofs lighter
+  if (vRoof < 0.5) col *= 0.6 + 0.75 * max(dot(normalize(vN.xz + 1e-5), vec2(-0.55, 0.83)), 0.0);
+  else col *= 1.5;
+  // "crystal" towers: fully lit pale cyan / white glass, more of them toward the core
+  float cc = 1.0 - smoothstep(150.0, 600.0, d);   // concentrated right around the spire, rare at mid-distance
+  float crystal = step(80.0, vTop) * step(fract(vSeed * 29.31), 0.03 + 0.4 * cc * cc) * (1.0 - acc);
   if (vRoof < 0.5) {
     // windows: rare, warm; now and then a whole floor is lit
     vec2 cell = vec2(vUv.x / 3.0, vUv.y / 3.6);
     vec2 id = floor(cell); vec2 f = fract(cell);
     float win = step(0.22,f.x)*step(f.x,0.78)*step(0.3,f.y)*step(f.y,0.74);
     float r = h21(id + vSeed * 91.7);
-    float floorLit = step(0.968, h21(vec2(id.y * 1.37, vSeed * 53.1)));
-    // the core district around the spire is more inhabited; the periphery stays dark
-    float core = 1.0 - smoothstep(280.0, 700.0, d);
-    float lit = max(step(0.91 - core * 0.11, r), floorLit * step(0.12, r)) * step(3.0, vUv.y) * step(vUv.y, vTop - 3.0);
-    vec3 wc = mix(vec3(1.0,0.50,0.18), vec3(1.0,0.74,0.45), fract(r * 7.3));
-    wc = mix(wc, vec3(0.55,0.8,1.0), step(0.94, fract(vSeed * 7.13 + r * 0.35)));
+    float floorLit = step(0.962, h21(vec2(id.y * 1.37, vSeed * 53.1)));
+    // lively but crisp: ~20% of windows lit, ~35% in the core district; amber / white / cyan
+    float glass = step(0.8, fract(vSeed * 13.7));            // ~20% cyan glass curtain-wall towers
+    float lit = max(step(0.78 - core * 0.30, r), floorLit * step(0.12, r)) * step(3.0, vUv.y) * step(vUv.y, vTop - 3.0);
+    float wsel = fract(r * 7.3 + vSeed * 3.1);
+    vec3 wc = wsel < 0.55 ? mix(vec3(1.0,0.52,0.18), vec3(1.0,0.76,0.45), fract(r * 17.0))
+            : wsel < 0.8 ? vec3(0.92,0.94,1.0) : vec3(0.4,0.82,1.0);
+    wc = mix(wc, vec3(0.55,0.9,1.0), glass * 0.6);
+    wc = mix(wc, vec3(1.0,0.55,0.18), core * (1.0 - smoothstep(0.15, 0.5, hn)) * 0.7);   // warm low floors in the core
     float flick = 0.85 + 0.15 * sin(uTime * (0.3 + r * 2.0) + r * 60.0);
     col += win * lit * wc * 0.30 * flick;
-    // floor slabs (barely there)
+    // glass towers: faint cyan mullions
+    float mul = 1.0 - smoothstep(0.0, fwidth(vUv.x / 3.0) * 1.5, abs(fract(vUv.x / 3.0 + 0.5) - 0.5));
+    col += vec3(0.2,0.65,1.0) * mul * mix(0.012, 0.05, glass);
+    // floor lines: every building reads as a lit volume
     float g = abs(fract(vUv.y / 3.6 + 0.5) - 0.5);
-    col += tint * (1.0 - smoothstep(0.0, fwidth(vUv.y / 3.6) * 1.5, g)) * mix(0.006, 0.03, acc);
+    float slab = 1.0 - smoothstep(0.0, fwidth(vUv.y / 3.6) * 1.5, g);
+    col += mix(vec3(0.15,0.5,0.9), tint, acc) * slab * mix(0.025, 0.05, acc);
+    // crystal towers: glowing pale glass with bright floor bands, hottest near the crown
+    float cm = 1.0 - smoothstep(0.0, fwidth(vUv.x / 1.5) * 1.5, abs(fract(vUv.x / 1.5 + 0.5) - 0.5));
+    // ice-blue glass: deep blue at the base -> cyan up high; crisp bands brighten to cyan-white near the crown
+    col += crystal * (mix(vec3(0.04,0.2,0.75), vec3(0.2,0.8,1.0), hn) * (0.012 + 0.07 * hn * hn + cm * 0.035)
+                    + mix(vec3(0.1,0.55,1.0), vec3(0.65,0.95,1.0), hn * hn) * slab * (0.12 + 0.2 * hn));
+    // warm uplight on facades near the golden core
+    col += vec3(1.0,0.55,0.18) * exp(-vUv.y / 28.0) * core * core * 0.09;
     // crown rim: a whisper on ordinary buildings, HDR on accent towers
-    col += tint * smoothstep(vTop - 2.5, vTop, vUv.y) * mix(0.045, 2.8, acc);
+    col += mix(tint, vec3(0.55,0.9,1.0), crystal) * smoothstep(vTop - 2.5, vTop, vUv.y) * mix(mix(0.06, 1.6, crystal), 2.8, acc);
     col += tint * acc * exp(-abs(vUv.y - (vTop - 9.0)) / 0.7) * 1.3;
     // holographic upload line climbing the facade (only really visible on accents)
     float climb = mod(uTime * 35.0 + vSeed * 900.0, vTop * 4.0 + 60.0);
@@ -77,7 +110,8 @@ void main(){
     col += vec3(0.02,0.07,0.16) * (1.0 - smoothstep(0.0, 6.0, vUv.y)) * 0.12;
   } else {
     vec2 g = abs(fract(vW.xz / 6.0 + 0.5) - 0.5);
-    col = vec3(0.003,0.005,0.010) + tint * (1.0 - smoothstep(0.0, 0.06, min(g.x, g.y))) * mix(0.008, 0.05, acc);
+    col = vec3(0.006,0.012,0.024) * (0.8 + core) + tint * (1.0 - smoothstep(0.0, 0.06, min(g.x, g.y))) * mix(0.012, 0.05, acc)
+        + vec3(0.15,0.55,1.0) * crystal * 0.05;
   }
   // fresnel rim (dim)
   vec3 V = normalize(cameraPosition - vW);
@@ -92,29 +126,103 @@ void main(){
   gl_FragColor = vec4(applyFog(col, vW), 1.0);
 }`;
 
-const EDGE_VS = /* glsl */ `
-attribute vec2 aC; attribute float aH; attribute vec3 color;
-uniform float uReveal;
-varying vec3 vW; varying vec3 vCol; varying float vH; varying float vGrow;
-void main(){
-  vec3 p = position;
-  float grow = smoothstep(uReveal, uReveal - 260.0, length(aC));
-  p.y *= max(grow, 0.0005);
-  vec4 w = modelMatrix * vec4(p, 1.0);
-  vW = w.xyz; vCol = color; vH = aH; vGrow = grow;
-  gl_Position = projectionMatrix * viewMatrix * w;
-}`;
-const EDGE_FS = /* glsl */ `
+// ---------------------------------------------------------------- screen-space outlines
+// Instanced camera-facing quads with a constant pixel width (+1 px of AA), so architecture stays
+// crisp at any distance instead of turning into 1-px mush. kind 0 = vertical building corner
+// (silhouette-aware: brighter when exactly one adjacent wall faces the camera), 1 = roofline
+// (brightest), 2 = ground linework (banks, park borders).
+const FAT_VS = /* glsl */ `
 ${GLSL_COMMON}
-varying vec3 vW; varying vec3 vCol; varying float vH; varying float vGrow;
+uniform float uReveal; uniform vec2 uRes; uniform float uPx;
+attribute vec3 aA; attribute vec3 aB; attribute vec3 aCol; attribute vec4 aMeta; attribute vec4 aNN;
+varying vec3 vCol; varying float vS; varying float vHW;
 void main(){
-  float d = length(vW.xz);
-  float k = mix(0.12, 1.0, pow(clamp(vH, 0.0, 1.0), 1.6));
-  vec2 sw = scanWave(d);
-  vec3 col = vCol * k + vec3(0.3,0.9,1.0) * (sw.x * 1.3 + sw.y * 0.05);
-  col *= edgeFade(vW) * step(0.001, vGrow);
-  gl_FragColor = vec4(addFog(col, vW), 1.0);
+  float kind = aMeta.x;
+  float grow = kind < 1.5 ? smoothstep(uReveal, uReveal - 260.0, length(aMeta.yz))
+                          : smoothstep(uReveal + 50.0, uReveal - 150.0, length(aA.xz));
+  vec3 A = aA, B = aB;
+  if (kind < 1.5) { A.y *= max(grow, 0.0005); B.y *= max(grow, 0.0005); }
+  vec3 P = mix(A, B, position.x);
+  mat4 mv = viewMatrix * modelMatrix;
+  vec4 vA = mv * vec4(A, 1.0), vB = mv * vec4(B, 1.0);
+  // clip against a near plane in view space so segments passing the camera don't flip
+  float zn = -6.0;
+  if (vA.z > zn && vB.z > zn) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); vCol = vec3(0.0); vS = 0.0; vHW = 1.0; return; }
+  if (vA.z > zn) vA = mix(vA, vB, (vA.z - zn) / (vA.z - vB.z));
+  if (vB.z > zn) vB = mix(vB, vA, (vB.z - zn) / (vB.z - vA.z));
+  // pull toward the camera a touch so the outline wins the depth test against its own faces
+  vA.xyz *= 1.0 - (0.35 + 0.0012 * -vA.z) / max(length(vA.xyz), 1.0);
+  vB.xyz *= 1.0 - (0.35 + 0.0012 * -vB.z) / max(length(vB.xyz), 1.0);
+  vec4 cA = projectionMatrix * vA, cB = projectionMatrix * vB;
+  vec2 sA = cA.xy / cA.w * uRes * 0.5, sB = cB.xy / cB.w * uRes * 0.5;
+  vec2 d = sB - sA; float lenPx = length(d);
+  vec2 dir = lenPx > 1e-4 ? d / lenPx : vec2(1.0, 0.0);
+  vec2 nrm = vec2(-dir.y, dir.x);
+
+  vec3 V = cameraPosition - P;
+  float k = 1.0, wpx = aMeta.w;
+  if (kind < 0.5) {
+    vec2 h = normalize(V.xz + 1e-4);
+    float sil = step(dot(aNN.xy, h) * dot(aNN.zw, h), 0.0);
+    k = mix(0.2, 0.62, sil) * mix(0.28, 1.0, position.x);   // quieter toward the street
+    wpx *= mix(1.0, 1.3, sil);
+    k *= smoothstep(2.0, 8.0, lenPx);                        // declutter edges that are tiny on screen
+  } else if (kind < 1.5) {
+    k *= smoothstep(1.5, 5.0, lenPx);
+  }
+  vec3 col = aCol * k;
+  if (kind < 1.5) {
+    vec2 sw = scanWave(length(P.xz));
+    col += vec3(0.3,0.9,1.0) * (sw.x * 1.3 + sw.y * 0.05);
+  }
+  float camD = length(V);
+  col *= edgeFade(P) * (1.0 - 0.55 * fogF(P)) * mix(1.0, 0.6, smoothstep(1400.0, 3400.0, camD)) * step(0.001, grow);
+  vCol = col;
+  float hw = wpx * uPx * 0.5;
+  vHW = hw;
+  vS = position.y * (hw + 1.0);
+  vec4 c = position.x < 0.5 ? cA : cB;
+  c.xy += nrm * vS / (uRes * 0.5) * c.w;
+  gl_Position = c;
 }`;
+const FAT_FS = /* glsl */ `
+varying vec3 vCol; varying float vS; varying float vHW;
+void main(){
+  float cov = 1.0 - smoothstep(vHW - 0.5, vHW + 0.5, abs(vS));
+  gl_FragColor = vec4(vCol * cov, 1.0);
+}`;
+
+function lineSet() {
+  const L = { A: [], B: [], col: [], meta: [], nn: [] };
+  L.add = (ax, ay, az, bx, by, bz, c, kind, cx, cz, wpx, nn) => {
+    L.A.push(ax, ay, az); L.B.push(bx, by, bz); L.col.push(c.r, c.g, c.b); L.meta.push(kind, cx, cz, wpx);
+    if (nn) L.nn.push(nn[0], nn[1], nn[2], nn[3]); else L.nn.push(0, 0, 0, 0);
+  };
+  return L;
+}
+
+function fatLines(L, U, renderOrder = 3) {
+  const g = new THREE.InstancedBufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute([0, -1, 0, 0, 1, 0, 1, -1, 0, 1, 1, 0], 3));
+  g.setIndex([0, 2, 1, 1, 2, 3]);
+  g.setAttribute('aA', new THREE.InstancedBufferAttribute(new Float32Array(L.A), 3));
+  g.setAttribute('aB', new THREE.InstancedBufferAttribute(new Float32Array(L.B), 3));
+  g.setAttribute('aCol', new THREE.InstancedBufferAttribute(new Float32Array(L.col), 3));
+  g.setAttribute('aMeta', new THREE.InstancedBufferAttribute(new Float32Array(L.meta), 4));
+  g.setAttribute('aNN', new THREE.InstancedBufferAttribute(new Float32Array(L.nn), 4));
+  g.instanceCount = L.A.length / 3;
+  const res = new THREE.Vector2(1920, 1080);
+  const LU = { ...U, uRes: { value: res }, uPx: { value: 1 } };
+  const mesh = new THREE.Mesh(g, new THREE.ShaderMaterial({
+    uniforms: LU, vertexShader: FAT_VS, fragmentShader: FAT_FS, side: THREE.DoubleSide,
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  }));
+  mesh.frustumCulled = false;
+  mesh.renderOrder = renderOrder;
+  // keep the pixel maths in the render target's real pixels (pixel ratio included)
+  mesh.onBeforeRender = (renderer) => { renderer.getDrawingBufferSize(res); LU.uPx.value = renderer.getPixelRatio(); };
+  return mesh;
+}
 
 function pickAccents(items) {
   // a handful of tall, well-spaced towers become the hot accents (cyan / magenta / amber)
@@ -129,7 +237,8 @@ function pickAccents(items) {
 
 function buildBuildings(city, U) {
   const pos = [], uv = [], nrm = [], aC = [], aTop = [], aSeed = [], aRoof = [], aAcc = [];
-  const ePos = [], eCol = [], eC = [], eH = [];
+  const EL = lineSet();
+  const ao = { pos: [], t: [], c: [] };
   const towers = [];
   const rnd = mulberry32(1337);
   const palette = [new THREE.Color(0.2, 0.75, 1.0), new THREE.Color(0.2, 0.75, 1.0), new THREE.Color(0.35, 0.5, 1.0), new THREE.Color(1.0, 0.3, 0.8), new THREE.Color(1.0, 0.65, 0.25)];
@@ -171,6 +280,7 @@ function buildBuildings(city, U) {
 
     // walls
     let perim = 0;
+    const wn = new Array(pts.length).fill(null);
     for (let i = 0; i < pts.length; i++) {
       const p0 = pts[i], p1 = pts[(i + 1) % pts.length];
       const dx = p1[0] - p0[0], dz = p1[1] - p0[1];
@@ -179,6 +289,11 @@ function buildBuildings(city, U) {
       let nx = dz / len, nz = -dx / len;
       const mx = (p0[0] + p1[0]) / 2 - cx, mz = (p0[1] + p1[1]) / 2 - cz;
       if (nx * mx + nz * mz < 0) { nx = -nx; nz = -nz; }
+      wn[i] = [nx, nz];
+      // contact-shadow skirt on the ground in front of this wall
+      const S = Math.min(12, Math.max(4, H * 0.15));
+      const q0 = [p0[0], p0[1], 0], q1 = [p1[0], p1[1], 0], q2 = [p1[0] + nx * S, p1[1] + nz * S, 1], q3 = [p0[0] + nx * S, p0[1] + nz * S, 1];
+      for (const q of [q0, q1, q2, q0, q2, q3]) { ao.pos.push(q[0], 0.2, q[1]); ao.t.push(q[2]); ao.c.push(cx, cz); }
       const u0 = perim, u1 = perim + len;
       perim = u1;
       const quad = [
@@ -200,18 +315,18 @@ function buildBuildings(city, U) {
         aC.push(cx, cz); aTop.push(H); aSeed.push(seed); aRoof.push(1); aAcc.push(acc);
       }
     }
-    // edges: vertical corners + crown outline. Quiet structure level, hot only on accents.
-    const col = acc
-      ? ACC_C[acc].clone().multiplyScalar(1.9)
-      : palette[Math.floor(seed * palette.length)].clone().multiplyScalar(H > 60 ? 0.12 : 0.065);
+    // outlines: roofline brightest, vertical corners quieter (silhouette corners brighter, see FAT_VS).
+    // Ice cyan -> ice white with height, warming toward gold in the core; accents stay HDR.
+    const d = Math.hypot(cx, cz);
+    const hk = sm(30, 180, H), ck = 1 - sm(250, 800, d);
+    const col = acc ? ACC_C[acc].clone().multiplyScalar(1.9)
+      : new THREE.Color(0.55 + 0.25 * hk, 0.8 + 0.12 * hk, 1.0).lerp(new THREE.Color(1.0, 0.84, 0.58), ck * 0.45)
+        .multiplyScalar(0.34 * (0.7 + 0.6 * hk) * (1 + 0.35 * ck) * (H < 12 ? 0.6 : 1));
     for (let i = 0; i < pts.length; i++) {
       const p0 = pts[i], p1 = pts[(i + 1) % pts.length];
-      if (H > 25) {
-        ePos.push(p0[0], 0, p0[1], p0[0], H, p0[1]); eH.push(0, 1);
-        eCol.push(col.r, col.g, col.b, col.r, col.g, col.b); eC.push(cx, cz, cx, cz);
-      }
-      ePos.push(p0[0], H, p0[1], p1[0], H, p1[1]); eH.push(1, 1);
-      eCol.push(col.r, col.g, col.b, col.r, col.g, col.b); eC.push(cx, cz, cx, cz);
+      if (Math.hypot(p1[0] - p0[0], p1[1] - p0[1]) > 0.8) EL.add(p0[0], H, p0[1], p1[0], H, p1[1], col, 1, cx, cz, 1.4);
+      const na = wn[(i + pts.length - 1) % pts.length], nb = wn[i];
+      if (H > 14 && na && nb) EL.add(p0[0], 0, p0[1], p0[0], H, p0[1], col, 0, cx, cz, 1.1, [na[0], na[1], nb[0], nb[1]]);
     }
   }
 
@@ -228,18 +343,25 @@ function buildBuildings(city, U) {
     uniforms: U, vertexShader: BUILDING_VS, fragmentShader: BUILDING_FS, side: THREE.DoubleSide,
   }));
 
-  const eg = new THREE.BufferGeometry();
-  eg.setAttribute('position', new THREE.Float32BufferAttribute(ePos, 3));
-  eg.setAttribute('color', new THREE.Float32BufferAttribute(eCol, 3));
-  eg.setAttribute('aC', new THREE.Float32BufferAttribute(eC, 2));
-  eg.setAttribute('aH', new THREE.Float32BufferAttribute(eH, 1));
-  const edges = new THREE.LineSegments(eg, new THREE.ShaderMaterial({
-    uniforms: U, vertexShader: EDGE_VS, fragmentShader: EDGE_FS,
-    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  const edges = fatLines(EL, U, 3);
+
+  // contact shadows: multiply-blended skirts that seat every building on the ground
+  const ag = new THREE.BufferGeometry();
+  ag.setAttribute('position', new THREE.Float32BufferAttribute(ao.pos, 3));
+  ag.setAttribute('aT', new THREE.Float32BufferAttribute(ao.t, 1));
+  ag.setAttribute('aC', new THREE.Float32BufferAttribute(ao.c, 2));
+  const aoMesh = new THREE.Mesh(ag, new THREE.ShaderMaterial({
+    uniforms: U, transparent: true, depthWrite: false, side: THREE.DoubleSide,
+    blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.ZeroFactor, blendDst: THREE.SrcColorFactor,
+    vertexShader: `uniform float uReveal; attribute float aT; attribute vec2 aC; varying float vT; varying float vG;
+      void main(){ vT = aT; vG = smoothstep(uReveal, uReveal - 260.0, length(aC)); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: `varying float vT; varying float vG;
+      void main(){ float f = mix(0.18, 1.0, smoothstep(0.0, 1.0, vT)); gl_FragColor = vec4(vec3(mix(1.0, f, vG)), 1.0); }`,
   }));
+  aoMesh.renderOrder = 1;
 
   towers.sort((a, b) => b.h - a.h);
-  return { mesh, edges, towers, count: aTop.length ? city.buildings.length : 0 };
+  return { mesh, edges, ao: aoMesh, towers, count: aTop.length ? city.buildings.length : 0 };
 }
 
 // ---------------------------------------------------------------- roads
@@ -247,61 +369,78 @@ const ROAD_W = { motorway: 18, trunk: 16, primary: 12, secondary: 9, tertiary: 7
 const ROAD_CLS = { motorway: 0, trunk: 0, primary: 0, secondary: 1, tertiary: 2, residential: 3, unclassified: 3, living_street: 3, service: 4 };
 
 const ROAD_VS = /* glsl */ `
-attribute float aU; attribute float aV; attribute float aCls; attribute float aSeed;
-varying vec3 vW; varying float vU; varying float vV; varying float vCls; varying float vSeed;
+attribute float aU; attribute float aV; attribute float aCls; attribute vec2 aWid;
+varying vec3 vW; varying float vU; varying float vV; varying float vCls; varying vec2 vWid;
 void main(){
   vec4 w = modelMatrix * vec4(position, 1.0);
-  vW = w.xyz; vU = aU; vV = aV; vCls = aCls; vSeed = aSeed;
+  vW = w.xyz; vU = aU; vV = aV; vCls = aCls; vWid = aWid;
   gl_Position = projectionMatrix * viewMatrix * w;
 }`;
+// Colour-coded hierarchy (reference hues): arterials magenta-pink, secondaries cyan, tertiaries
+// violet-blue, residential slate, service faint; every class warms to amber/gold in the core.
+// Glow lives on the edge lines and centre mark; the lane interior stays dark so vehicle lights pop.
 const ROAD_FS = /* glsl */ `
 ${GLSL_COMMON}
 uniform float uReveal;
-varying vec3 vW; varying float vU; varying float vV; varying float vCls; varying float vSeed;
+varying vec3 vW; varying float vU; varying float vV; varying float vCls; varying vec2 vWid;
+float hline(float x, float c, float wpx, float px){ return 1.0 - smoothstep(wpx * 0.5 * px, (wpx * 0.5 + 1.0) * px, abs(x - c)); }
 void main(){
   float d = length(vW.xz);
   int c = int(vCls + 0.5);
-  // arterials (c0) are the only focal roads; the rest is a quiet network
-  vec3 base = c == 0 ? vec3(1.0,0.55,0.15) : c == 1 ? vec3(1.0,0.25,0.65) : c == 2 ? vec3(0.15,0.7,1.0) : c == 3 ? vec3(0.15,0.35,0.95) : vec3(0.1,0.2,0.55);
-  float inten = c == 0 ? 0.19 : c == 1 ? 0.10 : c == 2 ? 0.055 : c == 3 ? 0.035 : 0.02;
-  float av = abs(vV);
-  float core = exp(-vV * vV * 3.0);
-  float rim = smoothstep(0.7, 0.95, av) * (1.0 - smoothstep(0.95, 1.0, av));
-  vec3 col = base * inten * (core * 0.45 + rim * 0.9);
-
-  // long-exposure traffic: white heads one way, red tails the other (hot only on arterials)
-  if (c <= 1) {
-    float lane = smoothstep(0.08, 0.3, av) * (1.0 - smoothstep(0.62, 0.9, av));
-    float sp = c == 0 ? 16.0 : 24.0;
-    float speed = c == 0 ? 1.4 : 1.0;
-    float ph = vV > 0.0 ? vU / sp - uTime * speed + vSeed * 13.0 : vU / sp + uTime * speed * 0.9 + vSeed * 7.0;
-    float id = floor(ph); float f = fract(ph);
-    float exists = step(c == 0 ? 0.55 : 0.7, h21(vec2(id, vSeed * 31.0 + sign(vV))));
-    float streak = vV > 0.0 ? pow(max(f, 0.0), 7.0) * (1.0 - smoothstep(0.96, 1.0, f)) : pow(max(1.0 - f, 0.0), 7.0) * smoothstep(0.0, 0.04, f);
-    vec3 tc = vV > 0.0 ? vec3(1.0,0.86,0.62) * 2.2 : vec3(1.0,0.10,0.06) * 2.2;
-    col += tc * streak * exists * lane * (c == 0 ? 1.0 : 0.22);
-  }
-  // slow data pulses along the network
-  float pulse = exp(-abs(fract(vU / 600.0 - uTime * 0.12 + vSeed) - 0.5) * 60.0);
-  col += base * pulse * core * (c == 0 ? 0.6 : 0.1);
+  float hw = vWid.x, ow = vWid.y;
+  float m = abs(vV) * ow;                         // metres from the centre line
+  float px = max(fwidth(m), 1e-4);                // metres per pixel
+  float legible = smoothstep(3.0, 12.0, 2.0 * hw / px);
+  vec3 hue; float edgeK, centreK, curbK;
+  if (c == 0)      { hue = vec3(1.0,0.22,0.68); edgeK = 0.65; centreK = 0.18; curbK = 0.025; }
+  else if (c == 1) { hue = vec3(0.2,0.85,1.0);  edgeK = 0.55; centreK = 0.1;  curbK = 0.025; }
+  else if (c == 2) { hue = vec3(0.55,0.45,1.0); edgeK = 0.38; centreK = 0.0;  curbK = 0.03; }
+  else if (c == 3) { hue = vec3(0.15,0.65,0.85); edgeK = 0.17; centreK = 0.0; curbK = 0.016; }
+  else             { hue = vec3(0.2,0.45,0.75); edgeK = 0.07; centreK = 0.0;  curbK = 0.0; }
+  float core = 1.0 - smoothstep(280.0, 760.0, d);
+  hue = mix(hue, vec3(1.0,0.64,0.2), core * (c <= 2 ? 0.9 : 0.7));
+  edgeK *= 1.0 + 0.5 * core;
+  // slow luminance breathing travelling along the arterials (no dashes)
+  if (c <= 1) edgeK *= 0.85 + 0.15 * sin(vU / 160.0 - uTime * 0.5);
+  float surf = 1.0 - smoothstep(hw - px, hw, m);
+  // dark asphalt; a faint tinted wash so the corridor still reads between the lines
+  vec3 col = hue * edgeK * 0.05 * surf;
+  // crisp edge lines + a soft inner falloff (the "glowing ribbon edge")
+  float edge = hline(m, hw - 0.45, 1.3, px);
+  float inner = exp(-max(hw - m, 0.0) / max(hw * 0.12, 0.5)) * surf;
+  col += hue * edgeK * (edge * legible + inner * 0.18);
+  // far away the road is sub-pixel: keep it as a coloured line of the same energy
+  col += hue * edgeK * 1.0 * surf * (1.0 - legible);
+  // centre mark: dashed on arterials, hairline on secondaries
+  float dash = c == 0 ? step(0.45, fract(vU / 9.0)) : 1.0;
+  col += hue * centreK * hline(m, 0.0, 1.0, px) * dash * legible;
+  // sidewalk + curb hairline
+  float side = step(hw, m) * (1.0 - smoothstep(ow - px, ow, m));
+  col += vec3(0.55,0.65,0.8) * curbK * (hline(m, ow - 0.6, 1.0, px) * legible + 0.08 * side);
+  // wet-asphalt sheen near the spire
+  col += vec3(0.25,0.55,1.0) * 0.02 * exp(-d / 320.0) * surf * smoothstep(0.35, 0.8, vnoise(vec2(vU * 0.05, vV * 2.0)));
+  // radar scan wave
   vec2 sw = scanWave(d);
-  col += vec3(0.4,0.95,1.0) * (sw.x * 1.4 + sw.y * 0.06) * core;
-
+  col += vec3(0.4,0.95,1.0) * (sw.x * 1.2 + sw.y * 0.05) * surf;
   col *= edgeFade(vW) * smoothstep(uReveal + 50.0, uReveal - 150.0, d);
-  gl_FragColor = vec4(addFog(hdrByDist(col, vW, 0.6), vW), 1.0);
+  gl_FragColor = vec4(addFog(col, vW), 1.0);
 }`;
+const maxBlend = () => ({
+  transparent: true, depthWrite: false, side: THREE.DoubleSide,
+  // max blending: overlapping ribbons at junctions don't double up; ground below is darker anyway
+  blending: THREE.CustomBlending, blendEquation: THREE.MaxEquation, blendEquationAlpha: THREE.MaxEquation,
+});
 
 function buildRoads(city, U) {
-  const pos = [], aU = [], aV = [], aCls = [], aSeed = [], idx = [];
-  const rnd = mulberry32(7);
+  const pos = [], aU = [], aV = [], aCls = [], aWid = [], idx = [];
   let vi = 0;
   const roads = [];
   for (const r of city.roads) {
     const w = ROAD_W[r.t] ?? 3;
     const cls = ROAD_CLS[r.t] ?? 4;
+    const hw = w / 2, ow = cls <= 3 ? hw + 3 : hw; // sidewalk band outside the carriageway
     const y = 0.25 + (4 - cls) * 0.06;
     const pts = toPts(r.p);
-    const seed = rnd();
     roads.push({ cls, pts, name: r.n });
     let u = 0;
     for (let i = 0; i < pts.length - 1; i++) {
@@ -311,14 +450,14 @@ function buildRoads(city, U) {
       if (len < 0.01) continue;
       if (Math.hypot(x0, z0) > RADIUS && Math.hypot(x1, z1) > RADIUS) { u += len; continue; }
       const tx = dx / len, tz = dz / len;
-      const nx = -tz * w / 2, nz = tx * w / 2;
-      const ex = tx * w * 0.3, ez = tz * w * 0.3; // extend to cover joints
+      const nx = -tz * ow, nz = tx * ow;
+      const ex = tx * hw * 0.6, ez = tz * hw * 0.6; // extend to cover joints
       const ax = x0 - ex, az = z0 - ez, bx = x1 + ex, bz = z1 + ez;
       pos.push(ax + nx, y, az + nz, ax - nx, y, az - nz, bx + nx, y, bz + nz, bx - nx, y, bz - nz);
       aU.push(u, u, u + len, u + len);
       aV.push(1, -1, 1, -1);
       aCls.push(cls, cls, cls, cls);
-      aSeed.push(seed, seed, seed, seed);
+      for (let k = 0; k < 4; k++) aWid.push(hw, ow);
       idx.push(vi, vi + 1, vi + 2, vi + 1, vi + 3, vi + 2);
       vi += 4;
       u += len;
@@ -329,14 +468,64 @@ function buildRoads(city, U) {
   g.setAttribute('aU', new THREE.Float32BufferAttribute(aU, 1));
   g.setAttribute('aV', new THREE.Float32BufferAttribute(aV, 1));
   g.setAttribute('aCls', new THREE.Float32BufferAttribute(aCls, 1));
-  g.setAttribute('aSeed', new THREE.Float32BufferAttribute(aSeed, 1));
+  g.setAttribute('aWid', new THREE.Float32BufferAttribute(aWid, 2));
   g.setIndex(idx);
-  const mesh = new THREE.Mesh(g, new THREE.ShaderMaterial({
-    uniforms: U, vertexShader: ROAD_VS, fragmentShader: ROAD_FS,
-    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
-  }));
+  const mesh = new THREE.Mesh(g, new THREE.ShaderMaterial({ uniforms: U, vertexShader: ROAD_VS, fragmentShader: ROAD_FS, ...maxBlend() }));
   mesh.renderOrder = 2;
   return { mesh, roads };
+}
+
+// zebra crossings on every approach of the real OSM signalised junctions
+function buildCrosswalks(city, U) {
+  const pos = [], uv = [];
+  const nodes = new Map();
+  for (const r of city.roads) {
+    const cls = ROAD_CLS[r.t] ?? 4;
+    if (cls > 3) continue;
+    const pts = toPts(r.p);
+    pts.forEach((p, i) => nodes.set(p[0] + ',' + p[1], (nodes.get(p[0] + ',' + p[1]) || []).concat([[r, pts, i]])));
+  }
+  for (const s of city.signals || []) {
+    if (Math.hypot(s.x, s.z) > RADIUS * 0.95) continue;
+    const here = nodes.get(s.x + ',' + s.z);
+    if (!here) continue;
+    const hwMax = Math.max(...here.map(([r]) => (ROAD_W[r.t] ?? 3) / 2));
+    for (const [r, pts, i] of here) {
+      const hw = (ROAD_W[r.t] ?? 3) / 2;
+      for (const j of [i - 1, i + 1]) {
+        if (j < 0 || j >= pts.length) continue;
+        let tx = pts[j][0] - s.x, tz = pts[j][1] - s.z;
+        const l = Math.hypot(tx, tz);
+        if (l < hwMax + 6) continue;
+        tx /= l; tz /= l;
+        const cx = s.x + tx * (hwMax + 4), cz = s.z + tz * (hwMax + 4);
+        const ax = tx * 1.8, az = tz * 1.8, bx = -tz * hw, bz = tx * hw;
+        for (const [u, v] of [[-1, -1], [1, -1], [1, 1], [-1, -1], [1, 1], [-1, 1]]) {
+          pos.push(cx + ax * u + bx * v, 0.55, cz + az * u + bz * v);
+          uv.push(u, v * hw);
+        }
+      }
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('aUv', new THREE.Float32BufferAttribute(uv, 2));
+  const m = new THREE.Mesh(g, new THREE.ShaderMaterial({
+    uniforms: U, ...maxBlend(),
+    vertexShader: `attribute vec2 aUv; varying vec2 vUv; varying vec3 vW; void main(){ vUv = aUv; vec4 w = modelMatrix * vec4(position,1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
+    fragmentShader: /* glsl */ `${GLSL_COMMON}
+      uniform float uReveal; varying vec2 vUv; varying vec3 vW;
+      void main(){
+        float px = max(fwidth(vUv.y), 1e-4);
+        float stripe = smoothstep(0.5 - px, 0.5 + px, abs(fract(vUv.y / 1.2) - 0.5) * 2.0);
+        float fade = smoothstep(2.0, 0.6, px * 10.0);           // only once the stripes resolve
+        vec3 col = vec3(0.75,0.82,0.95) * 0.085 * stripe * (1.0 - smoothstep(0.8, 1.0, abs(vUv.x))) * fade;
+        col *= smoothstep(uReveal + 50.0, uReveal - 150.0, length(vW.xz));
+        gl_FragColor = vec4(addFog(col, vW), 1.0);
+      }`,
+  }));
+  m.renderOrder = 2;
+  return m;
 }
 
 // ---------------------------------------------------------------- water & parks
@@ -347,12 +536,33 @@ const WATER_FS = /* glsl */ `
 ${GLSL_COMMON}
 varying vec3 vW;
 void main(){
-  vec3 col = vec3(0.0, 0.003, 0.008);
+  // deep blue body + sky sheen at grazing angles
+  vec3 V = normalize(cameraPosition - vW);
+  float fres = 1.0 - max(V.y, 0.0);
+  fres = fres * fres * fres;
+  vec3 col = vec3(0.0, 0.016, 0.05) + vec3(0.02, 0.08, 0.2) * fres;
+  // vertical streak reflections of bank lights: lines through the camera's ground point are
+  // iso-lines of 'a', so each light column becomes a streak pointing at the viewer
+  vec2 toCam = cameraPosition.xz - vW.xz;
+  float tl = length(toCam);
+  if (tl > 1.0) {
+    vec2 tc = toCam / tl, perp = vec2(-tc.y, tc.x);
+    float a = dot(vW.xz, perp), along = dot(vW.xz, tc);
+    float id = floor(a / 9.0), fa = fract(a / 9.0);
+    float hh = h21(vec2(id, 3.7));
+    float on = step(0.78, hh) * (1.0 - smoothstep(0.1, 0.32, abs(fa - 0.5)));
+    vec3 lc = hh < 0.75 ? vec3(1.0,0.6,0.22) : hh < 0.86 ? vec3(0.25,0.8,1.0) : hh < 0.94 ? vec3(1.0,0.3,0.75) : vec3(0.9,0.95,1.0);
+    float br = smoothstep(0.45, 0.85, vnoise(vec2(a * 0.11, along * 0.05 - uTime * 0.9)));
+    col += lc * on * br * 0.26 * (0.4 + 0.6 * fres);
+  }
+  // animated ripples catching the city's lights (amber / cyan / magenta)
   float n = vnoise(vec2(vW.x * 0.03, vW.z * 0.25 + uTime * 0.6)) * vnoise(vec2(vW.x * 0.11 + uTime * 0.2, vW.z * 0.05));
   float glint = pow(max(n, 0.0), 3.0);
-  col += mix(vec3(0.1,0.5,1.0), vec3(1.0,0.5,0.2), step(0.5, vnoise(vW.xz * 0.004))) * glint * 0.16;
-  vec2 g = abs(fract(vW.xz / 20.0 + 0.5) - 0.5);
-  col += vec3(0.05,0.3,0.6) * (1.0 - smoothstep(0.0, 0.04, min(g.x, g.y))) * 0.02;
+  float pick = vnoise(vW.xz * 0.004);
+  vec3 gc = pick < 0.4 ? vec3(1.0,0.55,0.2) : pick < 0.7 ? vec3(0.2,0.7,1.0) : vec3(1.0,0.3,0.75);
+  col += gc * glint * 0.2;
+  float fine = pow(max(vnoise(vec2(vW.x * 0.35 - uTime * 0.8, vW.z * 0.35)), 0.0), 8.0);
+  col += vec3(0.5,0.8,1.0) * fine * 0.08 * fres;
 
   // mirror streak of the Central Spire (axis at x=z=0, ~980 m) and its sky beam:
   // reflect the view ray off the water and measure how closely it passes the spire axis.
@@ -383,9 +593,11 @@ const PARK_FS = /* glsl */ `
 ${GLSL_COMMON}
 varying vec3 vW;
 void main(){
+  // land-use tint: deep green fill, a canopy-noise texture and a dotted planting grid
   vec2 cell = fract(vW.xz / 5.0) - 0.5;
   float dotp = 1.0 - smoothstep(0.08, 0.16, length(cell));
-  vec3 col = vec3(0.0, 0.007, 0.004) + vec3(0.1, 0.9, 0.45) * dotp * 0.035;
+  float canopy = vnoise(vW.xz * 0.06) * vnoise(vW.xz * 0.17 + 7.0);
+  vec3 col = vec3(0.0, 0.010, 0.006) + vec3(0.05, 0.4, 0.2) * canopy * 0.03 + vec3(0.1, 0.9, 0.45) * dotp * 0.04;
   col *= edgeFade(vW);
   gl_FragColor = vec4(applyFog(col, vW), 1.0);
 }`;
@@ -433,10 +645,39 @@ function buildWater(city, U) {
   const water = new THREE.Mesh(g, new THREE.ShaderMaterial({ uniforms: U, vertexShader: FLAT_VS, fragmentShader: WATER_FS, side: THREE.DoubleSide }));
   const parks = new THREE.Mesh(polysToGeometry(city.parks.map((p) => p.p), 0.1),
     new THREE.ShaderMaterial({ uniforms: U, vertexShader: FLAT_VS, fragmentShader: PARK_FS, side: THREE.DoubleSide }));
-  return { water, parks };
+
+  // ground linework: riverbanks (cyan) and park borders (green), as crisp screen-space lines
+  const L = lineSet();
+  const bank = new THREE.Color(0.3, 0.8, 1.0).multiplyScalar(0.5), park = new THREE.Color(0.2, 0.85, 0.45).multiplyScalar(0.07);
+  const inDisc = (x0, z0, x1, z1) => Math.hypot(x0, z0) < RADIUS || Math.hypot(x1, z1) < RADIUS;
+  for (const r of city.rivers) {
+    const pts = toPts(r.p), w = (W[r.n] ?? 35) / 2;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const [x0, z0] = pts[i], [x1, z1] = pts[i + 1];
+      const l = Math.hypot(x1 - x0, z1 - z0);
+      if (l < 0.01 || !inDisc(x0, z0, x1, z1)) continue;
+      const nx = -(z1 - z0) / l * w, nz = (x1 - x0) / l * w;
+      L.add(x0 + nx, 0.3, z0 + nz, x1 + nx, 0.3, z1 + nz, bank, 2, 0, 0, 1.4);
+      L.add(x0 - nx, 0.3, z0 - nz, x1 - nx, 0.3, z1 - nz, bank, 2, 0, 0, 1.4);
+    }
+  }
+  const outline = (flat, c, y) => {
+    const pts = toPts(flat);
+    for (let i = 0; i < pts.length; i++) {
+      const [x0, z0] = pts[i], [x1, z1] = pts[(i + 1) % pts.length];
+      if (inDisc(x0, z0, x1, z1)) L.add(x0, y, z0, x1, y, z1, c, 2, 0, 0, 1.0);
+    }
+  };
+  for (const w of city.water) outline(w.p, bank, 0.3);
+  for (const pk of city.parks) outline(pk.p, park, 0.3);
+  const lines = fatLines(L, U, 2);
+  return { water, parks, lines };
 }
 
 // ---------------------------------------------------------------- ground
+// A cartographic / holographic surface: near-black matte with a gentle centre lift, warped
+// topographic contours, a graticule of '+' marks, dashed range rings, a warm golden core with
+// concentric rings around the spire base, the radar sweep and the scan wave. Fades at the rim.
 const GROUND_FS = /* glsl */ `
 ${GLSL_COMMON}
 varying vec3 vW;
@@ -446,17 +687,43 @@ float gridLine(vec2 p, float s, float w){
   vec2 l = 1.0 - smoothstep(vec2(0.0), fw, g);
   return max(l.x, l.y);
 }
+float isoLine(float v, float wpx){
+  float f = abs(fract(v + 0.5) - 0.5);
+  float px = max(fwidth(v), 1e-5);
+  return 1.0 - smoothstep(wpx * 0.5 * px, (wpx * 0.5 + 1.0) * px, f);
+}
 void main(){
   float d = length(vW.xz);
   float camD = length(cameraPosition - vW);
-  float gf = smoothstep(3600.0, 600.0, camD);   // grid fades out with distance from the camera
-  vec3 col = vec3(0.0012, 0.0025, 0.005);
-  col += vec3(0.05,0.25,0.5) * gridLine(vW.xz, 50.0, 1.0) * 0.045 * gf;
-  col += vec3(0.1,0.45,0.9) * gridLine(vW.xz, 250.0, 1.5) * 0.06 * gf;
-  // concentric range rings with tick marks
-  float rr = abs(fract(d / 250.0 + 0.5) - 0.5) * 250.0;
-  col += vec3(0.15,0.6,1.0) * (1.0 - smoothstep(0.0, fwidth(d) * 1.5, rr)) * 0.07 * gf;
+  float gf = smoothstep(3600.0, 600.0, camD);
+  vec3 col = mix(vec3(0.0032, 0.0048, 0.0085), vec3(0.0011, 0.0017, 0.003), smoothstep(0.0, uR * 1.05, d));
+  // topographic contours of a slow warped field (index contour every 5th)
+  vec2 q = vW.xz * 0.0011;
+  q += vec2(vnoise(q * 2.3 + 4.0), vnoise(q * 2.3 - 2.0)) * 0.6;
+  float h = vnoise(q) * 0.65 + vnoise(q * 2.7 + 9.0) * 0.35;
+  float lv = h * 22.0;
+  col += vec3(0.12,0.32,0.55) * (isoLine(lv, 0.8) * 0.022 + isoLine(lv / 5.0, 1.0) * 0.03) * gf;
+  // graticule: '+' marks every 250 m plus a whisper of the full grid
+  vec2 f = (fract(vW.xz / 250.0 + 0.5) - 0.5) * 250.0;
+  float pxm = max(fwidth(vW.x), 1e-4);
+  float arm = step(abs(f.x), 14.0) * (1.0 - smoothstep(0.5 * pxm, 1.5 * pxm, abs(f.y)))
+            + step(abs(f.y), 14.0) * (1.0 - smoothstep(0.5 * pxm, 1.5 * pxm, abs(f.x)));
+  col += vec3(0.25,0.6,1.0) * (min(arm, 1.0) * 0.09 + gridLine(vW.xz, 250.0, 1.0) * 0.008) * gf;
+  // dashed range rings every 500 m
   float ang = atan(vW.z, vW.x);
+  float ring = isoLine(d / 500.0, 1.0) * step(0.5, fract(ang * 38.0 / 6.2831853));
+  col += vec3(0.2,0.6,1.0) * ring * 0.05 * gf;
+  // warm golden core: glow pool + concentric rings around the spire base
+  float core = 1.0 - smoothstep(120.0, 560.0, d);
+  col += vec3(1.0,0.56,0.16) * (exp(-d / 300.0) * 0.16 + exp(-d / 120.0) * 0.12);
+  col += vec3(1.0,0.7,0.3) * isoLine(d / 45.0, 1.0) * core * 0.16 * step(110.0, d);
+  // three hero rings (150 / 300 / 450 m), slowly pulsing
+  for (int k = 1; k <= 3; k++) {
+    float rr = float(k) * 150.0;
+    float ringK = (1.0 - smoothstep(0.0, 2.5 + fwidth(d) * 1.5, abs(d - rr))) * (0.8 + 0.2 * sin(uTime * 0.8 - float(k)));
+    col += vec3(1.0,0.66,0.25) * ringK * (0.55 - float(k) * 0.12);
+  }
+  // boundary ring + ticks
   float ticks = step(0.85, fract(ang / 6.2831853 * 180.0));
   float ringR = abs(d - uR * 0.98);
   col += vec3(0.2,0.8,1.0) * (1.0 - smoothstep(0.0, 3.0, ringR)) * 0.3;
@@ -464,13 +731,12 @@ void main(){
   // radar sweep
   float sweepA = mod(uTime * 0.45, 6.2831853);
   float da = mod(sweepA - ang + 6.2831853, 6.2831853);
-  col += vec3(0.1,0.7,1.0) * exp(-da * 3.5) * 0.05 * step(d, uR);
+  col += vec3(0.1,0.7,1.0) * exp(-da * 3.5) * 0.04 * step(d, uR);
   // scan wave: razor front + a fine grid that lights up in its wake
   vec2 sw = scanWave(d);
   float fine = gridLine(vW.xz, 25.0, 1.2);
   col += vec3(0.3,0.9,1.0) * (sw.x * 1.7 + sw.y * (0.02 + fine * 0.35)) * step(d, uR * 1.02);
-  float fade = smoothstep(uR * 1.45, uR * 0.85, d);
-  col *= fade;
+  col *= smoothstep(uR * 1.45, uR * 0.85, d);
   gl_FragColor = vec4(applyFog(col, vW), 1.0);
 }`;
 
@@ -485,9 +751,9 @@ function buildGround(U) {
 export function buildCity(city, U) {
   const group = new THREE.Group();
   const ground = buildGround(U);
-  const { water, parks } = buildWater(city, U);
+  const { water, parks, lines } = buildWater(city, U);
   const b = buildBuildings(city, U);
   const r = buildRoads(city, U);
-  group.add(ground, parks, water, b.mesh, b.edges, r.mesh);
+  group.add(ground, parks, water, lines, b.ao, b.mesh, b.edges, r.mesh, buildCrosswalks(city, U));
   return { group, towers: b.towers, roads: r.roads, stats: { buildings: city.buildings.length, roads: city.roads.length } };
 }

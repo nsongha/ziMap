@@ -14,7 +14,8 @@ npm run dev        # http://localhost:5199
 - `?cam=chase` in the URL starts in chase mode once boot finishes.
 
 ## Structure
-- `src/city.js`: buildings, glowing edges, roads with long-exposure car trails, river, radar ground (custom shaders)
+- `src/city.js`: blue-black buildings with crisp screen-space outlines, colour-coded road network, golden core, river, cartographic ground (custom shaders)
+- `src/traffic.js`: ~3,000 vehicles (mostly motorbikes) on the OSM road graph with IDM car-following, obeying the real traffic signals
 - `src/fx.js`: Central Spire, Dijkstra routing over the real road graph, vehicle, data arcs, drones, searchlights, POI pins
 - `src/hud/`: HUD (DOM + canvas), mock data, icons
 - `src/main.js`: renderer, bloom + lens post-processing, camera director (intro / orbit / chase / fly-to)

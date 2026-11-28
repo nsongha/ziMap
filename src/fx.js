@@ -273,10 +273,6 @@ void main(){
   float near = exp(-max(vUv.x - uProgress, 0.0) * uLen / 450.0); // hottest right in front of the car
   vec3 col = vec3(0.15,0.6,1.5) * (core * 0.3 + rim * 1.1) + vec3(0.7,1.1,1.8) * c * (1.4 + near * 1.6);
   col *= mix(0.35, 1.0, ahead);
-  // chase-cam speed streaks: faint dashes racing back along the lane edges around the car
-  float aroundCar = exp(-abs(vUv.x - uProgress) * uLen / 220.0);
-  float dash = step(0.7, fract(u / 11.0 + uTime * 5.0)) * smoothstep(0.55, 0.9, av);
-  col += vec3(0.35,0.85,1.6) * dash * aroundCar * 0.35;
   gl_FragColor = vec4(hdrByDist(col, vW, 0.35) * (1.0 - 0.5 * fogF(vW)), 1.0);
 }`;
 // Camera-facing core line with a minimum on-screen width, so the route survives distance.
@@ -572,39 +568,25 @@ export function buildArcs(towers, U) {
   }));
 }
 
-// ---------------------------------------------------------------- drones with trails + nav lights
-// Bodies/trails are dim structure; the only bright bits are the nav lights (red/green
-// wingtips + a white strobe), all drawn by one Points object.
-const NAV_LOCAL = [new THREE.Vector3(-6, 0, -3), new THREE.Vector3(6, 0, -3), new THREE.Vector3(0, 1.5, -9)];
+// ---------------------------------------------------------------- drones: nav lights only
+// No trails and no wireframe bodies: each drone is just three small, discreet nav lights
+// (red/green wingtips + a white strobe) in one Points object, cruising slowly (12-22 m/s).
+// `crafts[i].body` stays an (invisible) Object3D so the HUD radar can read its position.
+const NAV_LOCAL = [new THREE.Vector3(-4, 0, -2), new THREE.Vector3(4, 0, -2), new THREE.Vector3(0, 1, -6)];
 export function buildCraft(U) {
   const rnd = mulberry32(4242);
   const group = new THREE.Group();
   const crafts = [];
-  const TRAIL = 46;
   const N = 12;
-  const bodyG = new THREE.ConeGeometry(4, 18, 4).rotateX(Math.PI / 2);
-  const bodyEdges = new THREE.EdgesGeometry(bodyG);
   for (let i = 0; i < N; i++) {
-    const c = rnd() < 0.3 ? new THREE.Color(1.4, 0.4, 1.0) : rnd() < 0.5 ? new THREE.Color(1.4, 0.8, 0.3) : new THREE.Color(0.4, 0.9, 1.5);
-    const body = new THREE.Group();
-    body.add(new THREE.LineSegments(bodyEdges, new THREE.LineBasicMaterial({ color: c.clone().multiplyScalar(0.3), ...additive() })));
-    const tg = new THREE.BufferGeometry();
-    const tp = new Float32Array(TRAIL * 3), ta = new Float32Array(TRAIL);
-    for (let k = 0; k < TRAIL; k++) ta[k] = 1 - k / TRAIL;
-    tg.setAttribute('position', new THREE.BufferAttribute(tp, 3));
-    tg.setAttribute('aA', new THREE.BufferAttribute(ta, 1));
-    const trail = new THREE.Line(tg, new THREE.ShaderMaterial({
-      uniforms: { uC: { value: c } }, ...additive(),
-      vertexShader: `attribute float aA; varying float vA; void main(){ vA = aA; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
-      fragmentShader: `uniform vec3 uC; varying float vA; void main(){ gl_FragColor = vec4(uC * pow(max(vA, 0.0), 1.5) * 0.16, 1.0); }`,
-    }));
-    trail.frustumCulled = false;
-    group.add(body, trail);
+    const body = new THREE.Object3D();
+    group.add(body);
+    const rx = 300 + rnd() * 700, rz = 250 + rnd() * 600;
+    const speed = 12 + rnd() * 10; // m/s
     crafts.push({
-      body, trail, tp,
-      cx: (rnd() - 0.5) * 1600, cz: (rnd() - 0.5) * 1600,
-      rx: 300 + rnd() * 700, rz: 250 + rnd() * 600,
-      y: 160 + rnd() * 320, sp: (0.04 + rnd() * 0.07) * (rnd() < 0.5 ? -1 : 1), ph: rnd() * 6.28, bob: rnd() * 6.28,
+      body,
+      cx: (rnd() - 0.5) * 1600, cz: (rnd() - 0.5) * 1600, rx, rz,
+      y: 160 + rnd() * 320, sp: (speed / ((rx + rz) / 2)) * (rnd() < 0.5 ? -1 : 1), ph: rnd() * 6.28, bob: rnd() * 6.28,
     });
   }
 
@@ -624,9 +606,9 @@ export function buildCraft(U) {
         vec4 mv = viewMatrix * w;
         float k = aKind;
         float strobe = step(fract(uTime * 0.9 + aSeed * 7.3), 0.05) + step(abs(fract(uTime * 0.9 + aSeed * 7.3) - 0.12), 0.025);
-        vec3 c = k < 0.5 ? vec3(2.2,0.08,0.05) : k < 1.5 ? vec3(0.08,1.1,0.35) : vec3(3.0,3.0,3.2) * strobe;
+        vec3 c = k < 0.5 ? vec3(1.2,0.05,0.03) : k < 1.5 ? vec3(0.05,0.7,0.22) : vec3(1.5,1.5,1.6) * strobe;
         vC = c * (1.0 - fogF(w.xyz));
-        gl_PointSize = clamp((k > 1.5 ? 9.0 : 5.0) * 500.0 / max(-mv.z, 1.0), 1.5, 14.0);
+        gl_PointSize = clamp((k > 1.5 ? 6.0 : 4.0) * 500.0 / max(-mv.z, 1.0), 1.2, 7.0);
         gl_Position = projectionMatrix * mv;
       }`,
     fragmentShader: /* glsl */ `varying vec3 vC;
@@ -649,9 +631,6 @@ export function buildCraft(U) {
         at(c, t - 0.05, prev);
         c.body.position.copy(tmp);
         c.body.lookAt(look.copy(tmp).add(tmp).sub(prev));
-        // trail sampled analytically in time, so its length is frame-rate independent
-        for (let k = 0; k < TRAIL; k++) at(c, t - k * 0.03, v).toArray(c.tp, k * 3);
-        c.trail.geometry.attributes.position.needsUpdate = true;
         c.body.updateMatrix();
         for (let k = 0; k < 3; k++) v.copy(NAV_LOCAL[k]).applyMatrix4(c.body.matrix).toArray(navPos, (i * 3 + k) * 3);
       });
@@ -766,7 +745,7 @@ export function buildRoofDetails(towers, U) {
 // ---------------------------------------------------------------- floating motes
 export function buildMotes(U) {
   const rnd = mulberry32(5);
-  const N = 1400;
+  const N = 900;
   const pos = new Float32Array(N * 3), seed = new Float32Array(N);
   for (let i = 0; i < N; i++) {
     const r = Math.sqrt(rnd()) * RADIUS * 0.95, a = rnd() * Math.PI * 2;
@@ -781,19 +760,21 @@ export function buildMotes(U) {
     vertexShader: /* glsl */ `${GLSL_COMMON}
       attribute float aSeed; varying float vS; varying float vA;
       void main(){
-        vec3 p = position; p.y = mod(p.y + uTime * (6.0 + aSeed * 14.0), 800.0);
-        p.x += sin(uTime * 0.3 + aSeed * 40.0) * 12.0;
+        // slow, drifting dust (fast risers read as streaks): 1-3 m/s up, a lazy sway
+        vec3 p = position; p.y = mod(p.y + uTime * (1.0 + aSeed * 2.0), 800.0);
+        p.x += sin(uTime * 0.08 + aSeed * 40.0) * 6.0;
+        p.z += cos(uTime * 0.06 + aSeed * 23.0) * 6.0;
         vec4 w = modelMatrix * vec4(p, 1.0);
         vS = aSeed; vA = smoothstep(0.0, 80.0, p.y) * smoothstep(800.0, 500.0, p.y) * (1.0 - fogF(w.xyz));
         vec4 mv = viewMatrix * w;
-        gl_PointSize = (1.5 + aSeed * 2.5) * (900.0 / max(-mv.z, 1.0));
+        gl_PointSize = min((1.2 + aSeed * 1.8) * (900.0 / max(-mv.z, 1.0)), 10.0);
         gl_Position = projectionMatrix * mv;
       }`,
     fragmentShader: /* glsl */ `uniform float uTime; varying float vS; varying float vA;
       void main(){
         float d = length(gl_PointCoord - 0.5); if (d > 0.5) discard;
         vec3 c = mix(vec3(0.3,0.8,1.3), vec3(1.3,0.7,0.3), step(0.8, vS));
-        float tw = 0.5 + 0.5 * sin(uTime * 3.0 + vS * 80.0);
+        float tw = 0.5 + 0.5 * sin(uTime * 0.8 + vS * 80.0);
         gl_FragColor = vec4(c * (1.0 - d * 2.0) * vA * tw * 0.12, 1.0);
       }`,
   }));

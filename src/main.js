@@ -8,6 +8,7 @@ import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { buildCity } from './city.js';
 import * as FX from './fx.js';
 import { buildSignals } from './signals.js';
+import { buildTraffic } from './traffic.js';
 import { RADIUS, easeInOutCubic, clamp01 } from './util.js';
 import { createHUD } from './hud/hud.js';
 import { PLACES } from './hud/mock.js';
@@ -106,6 +107,9 @@ const route = FX.buildRoute(world.roads, U);
 scene.add(route.group);
 const signals = buildSignals(city, route, U);
 scene.add(signals.group);
+const traffic = buildTraffic(city, signals, U);
+traffic.setRoute(route);
+scene.add(traffic.group);
 scene.add(FX.buildArcs(world.towers, U));
 const craft = FX.buildCraft(U);
 scene.add(craft.group);
@@ -230,6 +234,7 @@ function frame() {
   spire.update(t);
   route.update(t, dt, camera);
   signals.update(t, dt, camera);
+  traffic.update(t, dt, camera);
   craft.update(t);
   lights.update(t);
   pins.update(t);
@@ -253,4 +258,4 @@ addEventListener('resize', () => {
   hud.resize();
 });
 
-if (import.meta.env.DEV) window.__dbg = { THREE, scene, camera, controls, U, renderer, bloom, lens, composer, route, signals };
+if (import.meta.env.DEV) window.__dbg = { THREE, scene, camera, controls, U, renderer, bloom, lens, composer, route, signals, traffic };
