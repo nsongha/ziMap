@@ -12,6 +12,11 @@ import * as THREE from 'three';
 import { ic } from './icons.js';
 import { PLACES, SPIRE, TRANSIT, FORECAST, ALERTS, TICKER, BOOT_LINES, SUBSYSTEMS, ROUTE_OPTS, walker } from './mock.js';
 import { project, unproject, RADIUS } from '../util.js';
+import { FEATURE_HTML, createFeatures } from './features.js';
+import { createCarHolo } from './widgets/carHolo.js';
+import { createGlobe } from './widgets/globe.js';
+import { createHeat } from './widgets/heat.js';
+import { drawBars as drawBarsW, drawWave as drawWaveW, drawElev as drawElevW, sparkline, wxCurveSVG } from './widgets/charts.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
@@ -46,36 +51,22 @@ const gauge = (id, label, unit) => `<div class="gauge"><svg viewBox="0 0 56 56">
 const seg = (id, n, cls = '') => `<span class="seg ${cls}" id="${id}" style="width:${n * 6 - 2}px" data-n="${n}"><b></b></span>`;
 const gbar = (id, cls = '') => `<span class="gbar ${cls}"><i id="${id}"></i></span>`;
 
-const TABS = ['MAP', 'TRANSIT', 'ANALYTICS', 'INTELLIGENCE', 'SETTINGS'];
+// topbar tabs double as the HUD page switcher (keys 1/2/3 or Tab); the last two are locked
+const TABS = [['NAV', 'nav'], ['CITY', 'city'], ['VEHICLE', 'veh'], ['INTEL', ''], ['SETTINGS', '']];
+const PAGES = ['nav', 'city', 'veh'];
+const PAGE_NAMES = { nav: 'NAVIGATION', city: 'CITY INTEL', veh: 'VEHICLE SYSTEMS' };
 const RAIL = [['globe', 'Global'], ['local', 'Local'], ['transit', 'Transit'], ['layers', 'Layers'], ['more', 'More']];
 const MODE_NAMES = { intro: 'INTRO · DESCENT', orbit: 'ORBIT · FREE', chase: 'CHASE · LOCKED' };
 const NAV_TRACK = 432; // px, must match .nav-track width in hud.css
 const WX_W = 442, WX_H = 56;
 
 function wxCurve() {
-  const n = FORECAST.length, x0 = 18, x1 = WX_W - 18;
-  const ts = FORECAST.map((f) => f.c), lo = Math.min(...ts) - 1, hi = Math.max(...ts) + 1;
-  const P = FORECAST.map((f, i) => [x0 + ((x1 - x0) * i) / (n - 1), 12 + (1 - (f.c - lo) / (hi - lo)) * 26]);
-  const f1 = (p) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`;
-  let d = 'M' + f1(P[0]);
-  for (let i = 0; i < n - 1; i++) {
-    const p0 = P[i - 1] || P[i], p1 = P[i], p2 = P[i + 1], p3 = P[i + 2] || p2;
-    d += `C${f1([p1[0] + (p2[0] - p0[0]) / 6, p1[1] + (p2[1] - p0[1]) / 6])} ${f1([p2[0] - (p3[0] - p1[0]) / 6, p2[1] - (p3[1] - p1[1]) / 6])} ${f1(p2)}`;
-  }
-  const grid = [12, 25, 38].map((y) => `<line x1="0" x2="${WX_W}" y1="${y}.5" y2="${y}.5"/>`).join('');
-  const rain = FORECAST.map((f, i) => { const h = Math.max(1, (f.rain / 100) * 10); return `<rect x="${(P[i][0] - 7).toFixed(1)}" y="${(WX_H - h).toFixed(1)}" width="14" height="${h.toFixed(1)}"/>`; }).join('');
-  const dots = P.map((p, i) => `<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="${i ? 1.8 : 2.6}" class="${i ? '' : 'now'}"/>`).join('');
-  const labels = P.map((p, i) => `<text x="${p[0].toFixed(1)}" y="${(p[1] - 6).toFixed(1)}" class="${i ? '' : 'now'}">${FORECAST[i].c}°</text>`).join('');
-  return `<svg class="wx-svg" viewBox="0 0 ${WX_W} ${WX_H}" width="${WX_W}" height="${WX_H}">
-    <defs><linearGradient id="wxg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffb44d" stop-opacity=".22"/><stop offset="1" stop-color="#ffb44d" stop-opacity="0"/></linearGradient></defs>
-    <g class="wx-grid">${grid}</g><g class="wx-rain">${rain}</g>
-    <path class="wx-area" d="${d}L${x1},${WX_H - 12}L${x0},${WX_H - 12}Z"/><path class="wx-line" d="${d}"/>
-    <line class="wx-nowl" x1="${x0}" x2="${x0}" y1="2" y2="${WX_H}"/>${dots}${labels}</svg>
-    <div class="wx-hours">${FORECAST.map((f, i) => `<div style="left:${(P[i][0] - 20).toFixed(1)}px">${ic(f.icon)}<small>${i ? pad((new Date().getHours() + f.h) % 24) + 'h' : 'NOW'}</small><em>${f.rain}%</em></div>`).join('')}</div>`;
+  return wxCurveSVG(FORECAST, WX_W, WX_H, ic, pad);
 }
 
 function template() {
   const places = PLACES.slice(0, 6);
+  const F = FEATURE_HTML();
   return /* html */ `
   <div class="lb top"></div><div class="lb bot"></div>
   <div class="sweep"></div>
@@ -87,7 +78,7 @@ function template() {
       <div class="brand-logo">${ic('logo')}</div>
       <div><div class="brand-name">ORBITAL <span>MAP</span></div><div class="brand-sub">NAVIGATE BEYOND LIMITS <em>v9.4.1</em></div></div>
     </div>
-    <nav class="tabs">${TABS.map((t, i) => `<button class="tab ${i === 0 ? 'on' : ''}"><small>0${i + 1}</small>${t}</button>`).join('')}</nav>
+    <nav class="tabs">${TABS.map(([t, pg], i) => `<button class="tab ${i === 0 ? 'on' : ''} ${pg ? '' : 'lock'}" data-page="${pg}"><kbd>${i + 1}</kbd>${t}</button>`).join('')}</nav>
     <div class="top-right">
       <div class="tb-block"><small>SECTOR</small><b>D1·07</b><span class="mono" id="tb-grid">48P XS 0627 9142</span></div>
       <div class="clock">
@@ -122,7 +113,7 @@ function template() {
   <button class="scan-btn panel-in" style="--d:.3s" id="btn-home" title="Reset view (H)">${ic('scan')}</button>
 
   <div class="col col-l">
-    <section class="panel t1 place panel-in" style="--d:.35s" data-sn="PLC-0001 · 7F3A">
+    <section class="panel t1 place panel-in" data-pg="nav" style="--d:.35s" data-sn="PLC-0001 · 7F3A">
       ${ph('PLACE INTEL', 'LMK·001', `${SYNC}<span class="tag live">LIVE</span>`)}
       <div class="place-top">
         <div class="thumb-wrap"><canvas class="thumb-main" id="thumb-main" width="232" height="232"></canvas>
@@ -154,7 +145,7 @@ function template() {
       <div class="gallery">${[0, 1, 2, 3].map((i) => `<div class="g"><canvas class="thumb" id="thumb-${i}" width="212" height="100"></canvas><span class="mono">CAM-0${i + 1}</span><em class="mono ts">--:--:--</em></div>`).join('')}</div>
     </section>
 
-    <section class="panel t2 transit panel-in" style="--d:.45s" data-sn="TRN-04 · 99.98% ON-TIME">
+    <section class="panel t2 transit panel-in" data-pg="nav" style="--d:.45s" data-sn="TRN-04 · 99.98% ON-TIME">
       ${ph('LIVE TRANSIT', 'TRN·04', `${SYNC}<a>VIEW ALL ${ic('chevR')}</a>`)}
       <ul class="tr-list">
         ${TRANSIT.map((t, i) => `<li style="--bc:${t.color}">
@@ -169,7 +160,7 @@ function template() {
       </ul>
     </section>
 
-    <section class="panel t3 weather panel-in" style="--d:.55s" data-sn="WX-12 · ENSEMBLE 48">
+    <section class="panel t3 weather panel-in" data-pg="nav" style="--d:.55s" data-sn="WX-12 · ENSEMBLE 48">
       ${ph('WEATHER &amp; AIR QUALITY', 'WX·12', `${SYNC}<span class="tag live">LIVE</span>`)}
       <div class="wx-now">
         <div class="wx-ic amber">${ic('sun')}</div>
@@ -180,6 +171,7 @@ function template() {
       </div>
       <div class="wx-curve">${wxCurve()}</div>
     </section>
+    ${F.aq}${F.grid}${F.river}${F.power}${F.energy}
   </div>
 
   <div class="logstream panel-in" style="--d:.5s"><div class="log-h mono">◢ PKT <span id="log-rate">7.1</span>k</div><div id="log"></div><i class="cur"></i></div>
@@ -212,21 +204,22 @@ function template() {
     </div>
   </section>
 
-  <section class="panel t2 ropt m panel-in" style="--d:.4s" data-sn="RTE · QD-3">
+  <section class="panel t2 ropt m panel-in" data-pg="nav" style="--d:.4s" data-sn="RTE · QD-3">
     ${ph('ROUTE OPTIMIZER', 'R·03')}
     ${ROUTE_OPTS.map(([t, v]) => `<label class="chk on">${ic('check')}<span>${t}</span><em class="mono">${v}</em></label>`).join('')}
     <div class="ropt-meta mono"><span>SOLVER <b>Q-DIJKSTRA</b></span><span>Δ <b class="green" id="ro-delta">-12%</b></span></div>
     <div class="ropt-go"><button class="btn primary" id="btn-opt">Optimize Route</button></div>
   </section>
+  ${F.signal}
 
-  <div class="alti panel-in" style="--d:.6s">
+  <div class="alti panel-in" data-pg="city" style="--d:.6s">
     <div class="alti-h"><small>ALT</small><span class="mono">CAM·Y</span></div>
     <div class="alti-win"><canvas id="alti" width="128" height="720"></canvas><div class="alti-box"><b id="alt-v" class="lv">0000</b></div></div>
     <div class="alti-f"><small>V/S</small><b class="mono" id="alt-vs">+000</b></div>
   </div>
 
   <div class="col col-r">
-    <section class="panel t2 vehicle m panel-in" style="--d:.45s" data-sn="AV-7F3A · SAE L5">
+    <section class="panel t2 vehicle m panel-in" data-pg="nav veh" style="--d:.45s" data-sn="AV-7F3A · SAE L5">
       ${ph('AUTONOMOUS VEHICLE', 'AV·7F3A', `${SYNC}<span class="tag live" id="v-state">ONLINE</span>`)}
       <div class="veh-body">
         <div class="carview-wrap"><canvas id="carview" width="380" height="300"></canvas>
@@ -249,7 +242,7 @@ function template() {
       </div>
     </section>
 
-    <section class="panel t2 traffic m panel-in" style="--d:.55s" data-sn="TRF-09 · NEURAL v9.2">
+    <section class="panel t2 traffic m panel-in" data-pg="nav" style="--d:.55s" data-sn="TRF-09 · NEURAL v9.2">
       ${ph('LIVE TRAFFIC', 'TRF·09', `${SYNC}<a>DETAILS ${ic('chevR')}</a>`)}
       <div class="tf-stats">
         <div><small>FLOW</small><span><b id="flow" class="lv">87</b><u>%</u></span></div>
@@ -262,7 +255,7 @@ function template() {
       <div class="heat-wrap"><canvas id="heat" width="824" height="216"></canvas></div>
     </section>
 
-    <section class="panel t2 nearby m panel-in" style="--d:.65s" data-sn="POI-SCAN · R 2.0 km">
+    <section class="panel t2 nearby m panel-in" data-pg="nav" style="--d:.65s" data-sn="POI-SCAN · R 2.0 km">
       ${ph('NEARBY PLACES', 'POI·06', `${SYNC}<a>VIEW ALL ${ic('chevR')}</a>`)}
       <ul class="nb-list" id="nearby">
         ${places.map((p, i) => `<li data-id="${p.id}" style="--pc:${p.color}">
@@ -273,10 +266,12 @@ function template() {
         </li>`).join('')}
       </ul>
     </section>
+    ${F.chassis}${F.radar}${F.rf}${F.spire}
   </div>
 
   <section class="navbar t1 panel-in" style="--d:.6s">
     <svg class="nav-frame" viewBox="0 0 560 132" preserveAspectRatio="none"><path d="M44.5 .5H515.5L559.5 131.5H.5Z"/></svg>
+    <div class="nav-hold"><span class="t-ic">${ic('warn')}</span>HOLD · RED PHASE <b id="hold-t">00:00</b></div>
     <div class="nav-turn">
       <div class="turn-ic" id="turn-ic">${ic('turnR')}</div>
       <div class="turn-txt"><div><b id="turn-d" class="lv">---</b><u id="turn-u">m</u><span id="turn-act">CALCULATING</span></div><small id="turn-road">ACQUIRING ROUTE</small></div>
@@ -298,7 +293,7 @@ function template() {
     <div class="env-row mono"><span><span class="arr" id="wind-arr">${ic('bearing')}</span><b id="wind-dir">NE 042°</b></span><span>P <b id="pres">1008</b> hPa</span><span>PM2.5 <b id="pm25">12</b></span></div>
   </section>
 
-  <section class="panel t3 sys m panel-in" style="--d:.75s" data-sn="ORBITAL OS 9.4.1 · KRN 7.12">
+  <section class="panel t3 sys m panel-in" data-pg="nav veh" style="--d:.75s" data-sn="ORBITAL OS 9.4.1 · KRN 7.12">
     ${ph('SYSTEM STATUS', 'SYS·00', `${SYNC}<span class="tag live">NOMINAL</span>`)}
     <ul class="sys-list">
       ${SUBSYSTEMS.map((s, i) => `<li><i class="led ${s.led}"></i><span>${s.name}</span><b id="ss-${i}">--</b><span class="up mono">UP <span id="su-${i}">--</span></span>${gbar('sl-' + i)}</li>`).join('')}
@@ -309,6 +304,7 @@ function template() {
   <div class="ticker"><span class="tk-l mono"><i class="led red"></i>ORBITAL FEED</span><div class="tk-win"><div class="ticker-in" id="ticker"></div></div><span class="tk-r mono" id="tk-r">PKT 000000</span></div>
   <div class="toast" id="toast"><span class="t-ic">${ic('warn')}</span><div><small class="mono" id="toast-h">ALERT</small><span id="toast-msg"></span></div></div>
   <div class="mode-badge" id="mode-badge"></div>
+  <div class="pg-banner" id="pg-banner"><i></i><div style="display:grid;justify-items:center;gap:6px"><small id="pg-sub">PAGE 01 / 03</small><b id="pg-name">NAVIGATION</b></div><i></i></div>
   <div class="ap-banner" id="ap-banner"><i></i><div><small class="mono">AV-7F3A · SAE L5 · V2X MESH LINKED · LANE KEEP</small><b>AUTOPILOT ENGAGED</b></div><i></i></div>
   <div class="ap-strip mono" id="ap-strip">
     <span>SPD <b id="aps-spd">000</b> km/h</span><span>HDG <b id="aps-hdg">000°</b></span><span>AP <b class="cyan">L5</b></span>
@@ -320,6 +316,8 @@ function template() {
 export function createHUD() {
   const root = document.getElementById('hud');
   root.innerHTML = template();
+  root.dataset.page = 'nav';
+  const features = createFeatures(root);
   for (const el of root.querySelectorAll('[data-sn]')) el.insertAdjacentHTML('beforeend', `<span class="sn mono">${el.dataset.sn}</span>`);
   const labels = document.getElementById('labels');
   const bootEl = document.getElementById('boot');
@@ -422,6 +420,7 @@ export function createHUD() {
         root.classList.add('live');
         setTimeout(() => bootEl.remove(), 1400);
         setTimeout(refreshRects, 200);
+        setTimeout(() => root.classList.add('settled'), (SWEEP_T0 + SWEEP_DUR + 1.8) * 1000);
       }
     };
     next();
@@ -507,7 +506,7 @@ export function createHUD() {
     for (const a of anchors) {
       V.copy(a.pos || a.get()).project(camera);
       a.px = ((V.x + 1) / 2) * VW; a.py = ((1 - V.y) / 2) * VH; a.depth = V.z;
-      a.vis = labelsOn && V.z < 1 && Math.abs(V.x) < 1.05 && Math.abs(V.y) < 1.05;
+      a.vis = !a.hide && labelsOn && V.z < 1 && Math.abs(V.x) < 1.05 && Math.abs(V.y) < 1.05;
     }
     pinOrder.sort((p, q) => (q.hover - p.hover) || (q.sel - p.sel) || p.depth - q.depth);
     const placed = [];
@@ -541,6 +540,8 @@ export function createHUD() {
         if (a.cmp !== cmp) { a.cmp = cmp; a.el.classList.toggle('cmp', cmp); }
         const w = cmp ? a.wc : a.w, h = cmp ? a.hc : a.h;
         if (a.snap) { a.bx = tx; a.by = ty; a.snap = false; } else { a.bx += (tx - a.bx) * kf; a.by += (ty - a.by) * kf; }
+        // never let an in-between position cross a panel: jump straight to the target instead
+        if (hit(a.px + a.bx, a.py + a.by, a.px + a.bx + w, a.py + a.by + h, obstacles)) { a.bx = tx; a.by = ty; }
         placed.push([a.px + tx - 3, a.py + ty - 3, a.px + tx + w + 3, a.py + ty + h + 3]);
         setTf(a.box, `translate(${a.bx.toFixed(1)}px,${a.by.toFixed(1)}px)`);
         const cx = clamp(0, a.bx, a.bx + w), cy = clamp(0, a.by, a.by + h), L = Math.hypot(cx, cy);
@@ -555,220 +556,28 @@ export function createHUD() {
 
   // -------------------------------------------------- mini car hologram
   let car = null;
-  function initCar() {
-    const cv = E.carview;
-    const r = new THREE.WebGLRenderer({ canvas: cv, alpha: true, antialias: true });
-    r.setPixelRatio(1);
-    const sc = new THREE.Scene();
-    const cam = new THREE.PerspectiveCamera(30, cv.width / cv.height, 0.1, 100);
-    cam.position.set(6.6, 3.5, 6.6);
-    cam.lookAt(0, 0.45, 0);
-    const g = new THREE.Group();
-    const mat = new THREE.LineBasicMaterial({ color: 0x7fe2ff, transparent: true, opacity: 0.85 });
-    const dim = new THREE.LineBasicMaterial({ color: 0x2a6fd0, transparent: true, opacity: 0.22 });
-    const add = (geo, m = mat) => { g.add(new THREE.LineSegments(new THREE.EdgesGeometry(geo, 15), m)); };
-    const body = new THREE.BoxGeometry(4.2, 0.7, 1.9, 6, 1, 3); body.translate(0, 0.6, 0); add(body);
-    g.add(new THREE.LineSegments(new THREE.WireframeGeometry(body), dim));
-    const cabin = new THREE.CylinderGeometry(0.9, 1.25, 0.7, 4, 1); cabin.rotateY(Math.PI / 4); cabin.scale(1.5, 1, 0.95); cabin.translate(-0.2, 1.3, 0); add(cabin);
-    for (const [x, z] of [[1.35, 0.95], [-1.35, 0.95], [1.35, -0.95], [-1.35, -0.95]]) {
-      const w = new THREE.CylinderGeometry(0.42, 0.42, 0.3, 14); w.rotateX(Math.PI / 2); w.translate(x, 0.42, z); add(w);
-    }
-    const spoiler = new THREE.BoxGeometry(0.3, 0.1, 1.9); spoiler.translate(-2.05, 1.15, 0); add(spoiler);
-    const grid = new THREE.PolarGridHelper(3.4, 16, 6, 64, 0x16467a, 0x0d2846);
-    sc.add(g, grid);
-    const ring = new THREE.Mesh(new THREE.RingGeometry(3.25, 3.3, 96).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0x59d3ff, transparent: true, opacity: 0.5 }));
-    sc.add(ring);
-    car = { r, sc, cam, g, ring };
-  }
+  function initCar() { car = createCarHolo(E.carview); }
 
   // -------------------------------------------------- globe (2D canvas, orthographic)
-  const CITIES = [[10.77, 106.7], [21.03, 105.85], [35.68, 139.69], [1.35, 103.82], [22.32, 114.17], [37.57, 126.98], [13.75, 100.5], [-6.2, 106.85], [28.61, 77.21], [25.2, 55.27], [51.5, -0.12], [48.85, 2.35], [40.71, -74.0], [34.05, -118.24], [-33.87, 151.21], [-23.55, -46.63], [55.75, 37.62], [30.04, 31.23], [19.43, -99.13], [1.29, 36.82], [14.6, 120.98], [39.9, 116.4], [31.23, 121.47]];
-  const LAND = [];
-  for (let la = -60; la <= 70; la += 4) for (let lo = -180; lo < 180; lo += 4) {
-    const n = Math.sin(la * 0.11 + lo * 0.05) * Math.cos(lo * 0.07 - la * 0.03) + Math.sin(lo * 0.13) * 0.4;
-    if (n >= 0.45) LAND.push([la, lo]);
-  }
-  let globeG = null;
-  function drawGlobe(t) {
-    const c = E.globe, g = (globeG ??= c.getContext('2d'));
-    const W = c.width, R = W * 0.33, cx = W / 2, cy = W / 2;
-    g.clearRect(0, 0, W, W);
-    const rot = t * 0.15 - 1.85, tilt = 0.35;
-    const proj = (lat, lon) => {
-      const la = (lat * Math.PI) / 180, lo = (lon * Math.PI) / 180 + rot;
-      const x = Math.cos(la) * Math.sin(lo), y = Math.sin(la), z = Math.cos(la) * Math.cos(lo);
-      const y2 = y * Math.cos(tilt) - z * Math.sin(tilt), z2 = y * Math.sin(tilt) + z * Math.cos(tilt);
-      return [cx + x * R, cy - y2 * R, z2];
-    };
-    // bezel: tick ring
-    g.strokeStyle = 'rgba(120,180,225,0.22)'; g.lineWidth = 1.5;
-    for (let a = 0; a < 72; a++) {
-      const ang = (a / 72) * Math.PI * 2, r0 = W * 0.47, r1 = r0 - (a % 6 === 0 ? 12 : 5);
-      g.beginPath(); g.moveTo(cx + Math.cos(ang) * r0, cy + Math.sin(ang) * r0); g.lineTo(cx + Math.cos(ang) * r1, cy + Math.sin(ang) * r1); g.stroke();
-    }
-    const body = g.createRadialGradient(cx - R * 0.3, cy - R * 0.3, R * 0.1, cx, cy, R);
-    body.addColorStop(0, '#0a2444'); body.addColorStop(1, '#01060e');
-    g.fillStyle = body; g.beginPath(); g.arc(cx, cy, R, 0, 7); g.fill();
-    g.strokeStyle = 'rgba(110,190,240,0.35)'; g.lineWidth = 1.5; g.beginPath(); g.arc(cx, cy, R, 0, 7); g.stroke();
-    g.lineWidth = 1;
-    const path = (pts) => { g.beginPath(); let pen = false; for (const [x, y, z] of pts) { if (z < 0) { pen = false; continue; } pen ? g.lineTo(x, y) : g.moveTo(x, y); pen = true; } g.stroke(); };
-    g.strokeStyle = 'rgba(80,170,230,0.16)';
-    for (let lat = -60; lat <= 60; lat += 30) path(Array.from({ length: 73 }, (_, i) => proj(lat, i * 5)));
-    for (let lon = 0; lon < 360; lon += 20) path(Array.from({ length: 37 }, (_, i) => proj(-90 + i * 5, lon)));
-    for (const [la, lo] of LAND) {
-      const [x, y, z] = proj(la, lo);
-      if (z > 0) { g.fillStyle = `rgba(110,190,240,${0.1 + z * 0.35})`; g.fillRect(x, y, 2.4, 2.4); }
-    }
-    const sg = proj(10.77, 106.7);
-    g.strokeStyle = 'rgba(255,90,200,0.5)';
-    CITIES.slice(1, 9).forEach(([la, lo], i) => {
-      const p = proj(la, lo);
-      if (p[2] < 0 || sg[2] < 0) return;
-      g.beginPath(); g.moveTo(sg[0], sg[1]);
-      g.quadraticCurveTo((sg[0] + p[0]) / 2 + (cx - (sg[0] + p[0]) / 2) * -0.3, (sg[1] + p[1]) / 2 - 30, p[0], p[1]);
-      g.setLineDash([4, 6]); g.lineDashOffset = -t * 30 - i * 3; g.stroke(); g.setLineDash([]);
-    });
-    for (const [la, lo] of CITIES) {
-      const [x, y, z] = proj(la, lo);
-      if (z < 0) continue;
-      g.fillStyle = `rgba(255,200,120,${0.3 + z * 0.6})`; g.fillRect(x - 1.5, y - 1.5, 3, 3);
-    }
-    if (sg[2] > 0) {
-      const k = (t * 0.8) % 1;
-      g.strokeStyle = `rgba(90,215,255,${(1 - k) * 0.9})`; g.lineWidth = 2;
-      g.beginPath(); g.arc(sg[0], sg[1], 5 + k * 26, 0, 7); g.stroke();
-      g.fillStyle = '#9be6ff'; g.beginPath(); g.arc(sg[0], sg[1], 4, 0, 7); g.fill();
-    }
-    g.strokeStyle = 'rgba(120,190,240,0.28)'; g.lineWidth = 1;
-    g.beginPath(); g.ellipse(cx, cy, R * 1.25, R * 0.38, -0.4, 0, 7); g.stroke();
-    const sa = t * 0.9;
-    const sx = cx + Math.cos(sa) * R * 1.25 * Math.cos(-0.4) - Math.sin(sa) * R * 0.38 * Math.sin(-0.4);
-    const sy = cy + Math.cos(sa) * R * 1.25 * Math.sin(-0.4) + Math.sin(sa) * R * 0.38 * Math.cos(-0.4);
-    g.fillStyle = '#fff'; g.shadowColor = '#59d3ff'; g.shadowBlur = 10; g.beginPath(); g.arc(sx, sy, 3.5, 0, 7); g.fill(); g.shadowBlur = 0;
-  }
+  let globe = null;
+  function drawGlobe(t) { (globe ??= createGlobe(E.globe)).draw(t); }
 
   // -------------------------------------------------- traffic histogram (scrolling 5-min bins) + heat map
   const NB = 48;
   const bars = Array.from({ length: NB }, (_, i) => 0.35 + 0.4 * Math.sin(i * 0.18) ** 2 + Math.random() * 0.2);
-  const barsH = new Float32Array(NB);
-  let barsG = null, peakIdx = 0;
+  let peakIdx = 0;
   function shiftBars() {
     bars.shift();
     const last = bars[bars.length - 1];
     bars.push(clamp(last + (Math.random() - 0.48) * 0.22, 0.12, 1));
   }
-  function drawBars(t) {
-    const c = E.bars, g = (barsG ??= c.getContext('2d'));
-    const W = c.width, H = c.height, L = 40, B = 22, TOP = 18, cw = W - L - 2, ch = H - B - TOP;
-    g.clearRect(0, 0, W, H);
-    g.font = '500 15px "JetBrains Mono", monospace'; g.textBaseline = 'middle'; g.textAlign = 'right';
-    for (const k of [0, 0.5, 1]) {
-      const y = Math.round(TOP + ch * (1 - k)) + 0.5;
-      g.fillStyle = 'rgba(120,170,210,0.12)'; g.fillRect(L, y, cw, 1);
-      g.fillStyle = '#4d6275'; g.fillText(String(k * 100), L - 8, y);
-    }
-    const bw = cw / NB;
-    peakIdx = 0;
-    for (let i = 0; i < NB; i++) {
-      barsH[i] = bars[i] * (0.9 + 0.1 * Math.sin(t * 2.2 + i * 0.7));
-      if (barsH[i] > barsH[peakIdx]) peakIdx = i;
-    }
-    for (let i = 0; i < NB; i++) {
-      const v = barsH[i], h = v * ch;
-      g.fillStyle = v > 0.75 ? '#e8c046' : v > 0.45 ? '#2fcf8a' : '#1d7a5c';
-      g.globalAlpha = i === NB - 1 ? 1 : 0.55 + 0.45 * (i / NB);
-      g.fillRect(L + i * bw + 1.5, TOP + ch - h, bw - 3, h);
-    }
-    g.globalAlpha = 1;
-    // peak marker
-    const px = L + peakIdx * bw + bw / 2, py = TOP + ch - barsH[peakIdx] * ch;
-    g.fillStyle = '#eef9ff';
-    g.beginPath(); g.moveTo(px, py - 4); g.lineTo(px - 6, py - 14); g.lineTo(px + 6, py - 14); g.closePath(); g.fill();
-    g.strokeStyle = 'rgba(238,249,255,0.35)'; g.setLineDash([3, 4]); g.beginPath(); g.moveTo(px + 0.5, py - 2); g.lineTo(px + 0.5, TOP + ch); g.stroke(); g.setLineDash([]);
-    // x axis
-    g.textBaseline = 'alphabetic'; g.fillStyle = '#4d6275';
-    ['-4h', '-3h', '-2h', '-1h', 'NOW'].forEach((s, k) => { g.textAlign = k === 0 ? 'left' : k === 4 ? 'right' : 'center'; g.fillText(s, L + (cw * k) / 4, H - 3); });
-    g.fillStyle = 'rgba(120,170,210,0.3)';
-    for (let k = 0; k <= 16; k++) g.fillRect(Math.round(L + (cw * k) / 16), TOP + ch + 2, 1, k % 4 === 0 ? 6 : 3);
-  }
-  let heatRoads = null, heatG = null;
-  const HEAT_COL = ['#24b56b', '#e2c43c', '#f08a1f', '#ff3b2f'];
-  function drawHeat(t) {
-    const c = E.heat, g = (heatG ??= c.getContext('2d'));
-    const W = c.width, H = c.height, sc = (H / (RADIUS * 2)) * 1.6, ox = W / 2, oy = H / 2;
-    g.fillStyle = '#02060b'; g.fillRect(0, 0, W, H);
-    if (!heatRoads) return;
-    // grid first, under the roads
-    g.fillStyle = 'rgba(120,180,230,0.06)';
-    for (let x = 0; x < W; x += 32) g.fillRect(x, 0, 1, H);
-    for (let y = 0; y < H; y += 32) g.fillRect(0, y, W, 1);
-    // batch roads by (class, heat bucket): 12 strokes instead of hundreds
-    const paths = Array.from({ length: 12 }, () => new Path2D());
-    for (const r of heatRoads) {
-      const heat = 0.5 + 0.5 * Math.sin(r.mx * 0.004 + t * 0.7) * Math.cos(r.mz * 0.005 - t * 0.4) + (r.cls === 0 ? 0.25 : 0);
-      const b = heat > 0.85 ? 3 : heat > 0.6 ? 2 : heat > 0.35 ? 1 : 0;
-      const p = paths[r.w * 4 + b], q = r.q;
-      p.moveTo(q[0], q[1]);
-      for (let i = 2; i < q.length; i += 2) p.lineTo(q[i], q[i + 1]);
-    }
-    g.lineCap = 'round'; g.lineJoin = 'round';
-    for (let w = 0; w < 3; w++) {
-      g.globalAlpha = [0.95, 0.75, 0.45][w]; g.lineWidth = [3.6, 2.4, 1.4][w];
-      for (let b = 0; b < 4; b++) { g.strokeStyle = HEAT_COL[b]; g.stroke(paths[w * 4 + b]); }
-    }
-    g.globalAlpha = 1;
-    // camera frustum wedge
-    const cam = ctx.camera, tg = ctx.controls.target;
-    const cx0 = ox + cam.position.x * sc, cz0 = oy + cam.position.z * sc;
-    const ang = Math.atan2(tg.z - cam.position.z, tg.x - cam.position.x);
-    const wg = g.createRadialGradient(cx0, cz0, 0, cx0, cz0, 260);
-    wg.addColorStop(0, 'rgba(90,200,255,.28)'); wg.addColorStop(1, 'rgba(90,200,255,0)');
-    g.fillStyle = wg; g.beginPath(); g.moveTo(cx0, cz0); g.arc(cx0, cz0, 260, ang - 0.38, ang + 0.38); g.closePath(); g.fill();
-    // route + vehicle
-    const s = ctx.route.state;
-    g.strokeStyle = '#59d3ff'; g.lineWidth = 3.5;
-    g.beginPath();
-    ctx.routePts.forEach((p, i) => (i ? g.lineTo(ox + p.x * sc, oy + p.z * sc) : g.moveTo(ox + p.x * sc, oy + p.z * sc)));
-    g.stroke();
-    const vx = ox + s.pos.x * sc, vy = oy + s.pos.z * sc;
-    g.fillStyle = '#fff'; g.shadowColor = '#59d3ff'; g.shadowBlur = 12; g.beginPath(); g.arc(vx, vy, 5, 0, 7); g.fill(); g.shadowBlur = 0;
-    g.strokeStyle = 'rgba(255,255,255,.5)'; g.lineWidth = 1.5; g.beginPath(); g.arc(vx, vy, 10 + ((t * 18) % 14), 0, 7); g.stroke();
-    // north arrow, scale bar, legend, sector stamp
-    g.font = '600 15px "JetBrains Mono", monospace'; g.textAlign = 'center'; g.textBaseline = 'middle';
-    g.fillStyle = '#9fb4c5';
-    g.beginPath(); g.moveTo(W - 26, 14); g.lineTo(W - 32, 30); g.lineTo(W - 20, 30); g.closePath(); g.fill();
-    g.fillText('N', W - 26, 42);
-    const m500 = 500 * sc;
-    g.fillStyle = 'rgba(200,225,240,.75)';
-    g.fillRect(16, H - 18, m500, 2); g.fillRect(16, H - 24, 2, 8); g.fillRect(16 + m500 - 2, H - 24, 2, 8);
-    g.textAlign = 'left'; g.font = '500 14px "JetBrains Mono", monospace'; g.fillText('500 m', 24 + m500, H - 18);
-    const lx = W - 136, ly = H - 22;
-    HEAT_COL.forEach((col, k) => { g.fillStyle = col; g.fillRect(lx + k * 28, ly, 26, 6); });
-    g.fillStyle = '#6f8597'; g.textAlign = 'left'; g.fillText('FREE', lx, ly - 10); g.textAlign = 'right'; g.fillText('JAM', lx + 110, ly - 10);
-    g.textAlign = 'left'; g.fillStyle = 'rgba(200,225,240,.6)';
-    g.fillText(`SECTOR D1 · F${(t * 13.37).toFixed(0).padStart(6, '0')}`, 14, 18);
-  }
+  function drawBars(t) { peakIdx = drawBarsW(E.bars, bars, t); }
+  let heatRoads = null, heat = null;
+  function drawHeat(t) { (heat ??= createHeat(E.heat)); if (heatRoads) { heat.setRoads(heatRoads, RADIUS); heatRoads = null; } heat.draw(t, ctx); }
 
   // -------------------------------------------------- oscilloscope
   let waveG = null;
-  function drawWave(t) {
-    const c = E.wave, g = (waveG ??= c.getContext('2d'));
-    const W = c.width, H = c.height;
-    g.clearRect(0, 0, W, H);
-    g.fillStyle = 'rgba(120,180,230,0.1)';
-    g.fillRect(0, H / 2, W, 1);
-    for (let x = 0; x < W; x += 41) g.fillRect(x, 0, 1, H);
-    for (let k = 0; k < 2; k++) {
-      g.strokeStyle = k ? 'rgba(89,211,255,.45)' : 'rgba(62,232,156,.85)';
-      g.lineWidth = k ? 1.5 : 2;
-      g.beginPath();
-      for (let x = 0; x < W; x += 4) {
-        const y = H / 2 + Math.sin(x * 0.025 + t * (6 + k * 3)) * 9 * Math.sin(x * 0.0055 + t) + Math.sin(x * 0.115 - t * 9) * 4 * (k ? 0.5 : 1) + (Math.random() - 0.5) * 3;
-        x ? g.lineTo(x, y) : g.moveTo(x, y);
-      }
-      g.stroke();
-    }
-  }
+  function drawWave(t) { drawWaveW(E.wave, t); }
 
   // -------------------------------------------------- elevation profile
   const elevPts = Array.from({ length: 64 }, (_, i) => 18 + Math.sin(i * 0.2) * 8 + Math.random() * 4);
@@ -776,9 +585,7 @@ export function createHUD() {
     elevPts.shift();
     const last = elevPts[elevPts.length - 1];
     elevPts.push(clamp(last + (Math.random() - 0.5) * 5, 5, 36));
-    const pts = elevPts.map((v, i) => `${((i / (elevPts.length - 1)) * 466).toFixed(1)},${(40 - v).toFixed(1)}`);
-    E['elev-line'].setAttribute('d', 'M' + pts.join('L'));
-    E['elev-area'].setAttribute('d', 'M0,40L' + pts.join('L') + 'L466,40Z');
+    drawElevW(E['elev-line'], elevPts, { lo: 0, hi: 40, toM: (v) => 90 + v * 1.6 });
     const v = elevPts[elevPts.length - 1];
     to(T.elev, 90 + v * 1.6);
     if (changed('elev', v * 1.6, 9)) wake($('.elev', root));
@@ -1068,7 +875,7 @@ export function createHUD() {
     const k = (s) => `<kbd>${s}</kbd>`;
     E['mode-badge'].innerHTML = m === 'chase'
       ? `<i class="led"></i><b>CHASE CAM</b><span>AUTOPILOT ENGAGED</span><span>${k('C')} RELEASE</span><span>${k('H')} HOME</span>`
-      : `<i class="led cyan"></i><b>${m === 'intro' ? 'DESCENT' : 'ORBIT CAM'}</b><span>DRAG TO ROTATE</span><span>SCROLL TO ZOOM</span><span>${k('C')} CHASE</span><span>${k('H')} HOME</span><span>${k('/')} SEARCH</span>`;
+      : `<i class="led cyan"></i><b>${m === 'intro' ? 'DESCENT' : 'ORBIT CAM'}</b><span>DRAG TO ROTATE</span><span>SCROLL TO ZOOM</span><span>${k('C')} CHASE</span><span>${k('H')} HOME</span><span>${k('/')} SEARCH</span><span>${k('1')}${k('2')}${k('3')} PAGE</span>`;
   }
   setModeBadge('intro');
 
@@ -1090,7 +897,8 @@ export function createHUD() {
     for (const el of stampEls) txt(el, stamp);
 
     // vehicle + navigation
-    speed = speedW();
+    speed = s.speed != null ? s.speed * 3.6 : speedW();
+    features.slow(edt, { speed, page, t: tNow });
     battery = Math.max(12, battery - 0.002);
     const remain = s.length * (1 - s.progress);
     const mins = Math.max(1, Math.round((remain / 1000 / Math.max(speed, 10)) * 60 * 6)); // 6x: traffic is terrible in 2125 too
@@ -1121,7 +929,7 @@ export function createHUD() {
     const fk = footW();
     to(T.plFoot, curPlace.foot * fk);
     spark.shift(); spark.push(clamp(spark[spark.length - 1] + (Math.random() - 0.5) * 0.25, 0.1, 0.95));
-    E['pl-spark'].setAttribute('d', 'M' + spark.map((v, i) => `${((i / (spark.length - 1)) * 80).toFixed(1)},${(12 - v * 11).toFixed(1)}`).join('L'));
+    sparkline(E['pl-spark'], spark);
 
     // weather / environment
     const temp = tempW();
@@ -1227,6 +1035,72 @@ export function createHUD() {
     if (el) el.animate([{ filter: 'brightness(1.9)' }, { filter: 'brightness(1)' }], { duration: 280, easing: 'ease-out' });
   });
 
+  // -------------------------------------------------- HUD pages (NAV / CITY / VEHICLE)
+  // Outgoing panels fold shut (clip to a line), then the page flips, a scan line sweeps down and each
+  // incoming panel powers on as it is passed: frame draws, glass fills, content types in.
+  let page = 'nav', pageTok = 0, pageOut = [], tNow = 0, sigCo = null, holding = false;
+  const inPage = (el, p) => (el.dataset.pg || '').split(' ').includes(p);
+  function powerOn(el, d) {
+    const o = { delay: d, fill: 'backwards' };
+    if (el.classList.contains('panel')) {
+      el.animate([{ maskSize: '0% 100%', webkitMaskSize: '0% 100%', opacity: 0 }, { opacity: 1, offset: 0.1 }, { opacity: 0.3, offset: 0.25 }, { opacity: 1, offset: 0.35 }, { maskSize: '100% 100%', webkitMaskSize: '100% 100%', opacity: 1 }],
+        { ...o, duration: 500, easing: 'cubic-bezier(.7,0,.2,1)', pseudoElement: '::after' });
+      el.animate([{ opacity: 0 }, { opacity: 0.7, offset: 0.4 }, { opacity: 0.2, offset: 0.55 }, { opacity: 1 }], { ...o, delay: d + 180, duration: 380, pseudoElement: '::before' });
+      for (const c of el.children) if (!c.classList.contains('sn')) c.animate([{ opacity: 0, clipPath: 'inset(0 100% 0 0)' }, { opacity: 1, offset: 0.1 }, { opacity: 1, clipPath: 'inset(0 0 0 0)' }], { ...o, delay: d + 300, duration: 420, easing: 'steps(10, end)' });
+    } else {
+      el.animate([{ opacity: 0, clipPath: 'inset(0 100% 0 0)' }, { opacity: 1, offset: 0.3 }, { opacity: 0.35, offset: 0.45 }, { opacity: 1, clipPath: 'inset(0 0 0 0)' }], { ...o, duration: 600 });
+    }
+  }
+  function setPage(p) {
+    if (!PAGES.includes(p) || p === page || !root.classList.contains('settled')) return;
+    const tok = ++pageTok, prev = page, all = $$('[data-pg]', root);
+    for (const a of pageOut) a.cancel();
+    pageOut = all.filter((el) => inPage(el, prev) && !inPage(el, p)).map((el) =>
+      el.animate([{ opacity: 1, clipPath: 'inset(0 0 0 0)' }, { opacity: 0.5, offset: 0.35 }, { opacity: 0.9, offset: 0.5 }, { opacity: 0, clipPath: 'inset(50% 0 50% 0)' }], { duration: 230, easing: 'cubic-bezier(.7,0,.3,1)', fill: 'forwards' }));
+    $$('.tab', root).forEach((x) => x.classList.toggle('on', x.dataset.page === p));
+    glitch = Math.max(glitch, 0.22);
+    setTimeout(() => {
+      if (tok !== pageTok) return;
+      for (const a of pageOut) a.cancel();
+      pageOut = [];
+      page = p; root.dataset.page = p;
+      const H = innerHeight / scale;
+      for (const el of all) if (inPage(el, p) && !inPage(el, prev)) powerOn(el, 60 + clamp(el.getBoundingClientRect().top / scale / H, 0, 1) * 420);
+      $('.sweep', root).animate([{ top: '0%', opacity: 0 }, { opacity: 1, offset: 0.06 }, { opacity: 1, offset: 0.9 }, { top: '100%', opacity: 0 }], { duration: 560, easing: 'linear' });
+      E['pg-name'].textContent = PAGE_NAMES[p];
+      E['pg-sub'].textContent = `PAGE 0${PAGES.indexOf(p) + 1} / 03 · KEY ${PAGES.indexOf(p) + 1}`;
+      E['pg-banner'].animate([{ opacity: 0, letterSpacing: '0.7em' }, { opacity: 1, offset: 0.15 }, { opacity: 0.4, offset: 0.2 }, { opacity: 1, offset: 0.26 }, { opacity: 1, offset: 0.8 }, { opacity: 0 }], { duration: 1600, easing: 'ease-out' });
+      refreshRects();
+      setTimeout(refreshRects, 800);
+    }, 240);
+  }
+  const SIGC = { red: '#ff4b4b', amber: '#ffb44d', green: '#3ee89c' };
+  function signalHud(sig) {
+    const a = sig?.ahead, nav = $('.navbar', root);
+    if (sigCo) {
+      sigCo.hide = !a;
+      if (a) {
+        sigCo.pos.set(a.x, 26, a.z);
+        const c = a.st.color;
+        if (sigCo.el.dataset.c !== c) { sigCo.el.dataset.c = c; sigCo.el.style.setProperty('--sgc', SIGC[c]); }
+        txt(E['sgc-t'], pad(Math.ceil(a.st.remain)));
+        txt(E['sgc-n'], `${Math.round(a.dist)} m · ${a.name.slice(0, 18)}`);
+      }
+    }
+    const hold = !!a && (sig.stopped || DBG.forceHold || (speed < 1.5 && a.st.color === 'red' && a.dist < 45));
+    if (hold !== holding) {
+      holding = hold;
+      nav.classList.toggle('hold', hold);
+      if (hold) {
+        nav.animate([{ filter: 'brightness(2.4) saturate(2)' }, { filter: 'none' }], { duration: 600, easing: 'ease-out' });
+        glitch = Math.max(glitch, 0.3);
+      }
+    }
+    if (hold) txt(E['hold-t'], `${pad(a.st.remain / 60)}:${pad(Math.ceil(a.st.remain) % 60)}`);
+  }
+  const DBG = { forceHold: false };
+  if (import.meta.env.DEV) window.__hud = { setPage, DBG, features };
+
   // dev-only: per-frame cost of update() (read window.__hudPerf from the harness)
   const PERF = import.meta.env.DEV ? (window.__hudPerf = []) : null;
 
@@ -1291,9 +1165,8 @@ export function createHUD() {
       E['btn-prev'].onclick = () => step(-1);
       $$('.chk', root).forEach((el) => (el.onclick = (e) => { e.preventDefault(); el.classList.toggle('on'); }));
       $$('.tab', root).forEach((el) => (el.onclick = () => {
-        $$('.tab', root).forEach((x) => x.classList.remove('on'));
-        el.classList.add('on');
-        toast(`MODULE ${el.lastChild.textContent} · ACCESS LEVEL INSUFFICIENT · SHOWING MAP`);
+        if (el.dataset.page) return setPage(el.dataset.page);
+        toast(`MODULE ${el.lastChild.textContent} · ACCESS LEVEL INSUFFICIENT · SHOWING ${PAGE_NAMES[page]}`);
       }));
       $$('.rail-btn', root).forEach((el) => (el.onclick = () => { $$('.rail-btn', root).forEach((x) => x.classList.remove('on')); el.classList.add('on'); }));
       for (const li of $$('#nearby li', root)) {
@@ -1307,6 +1180,8 @@ export function createHUD() {
         if (e.key === 'c' || e.key === 'C') E['btn-chase'].click();
         if (e.key === 'h' || e.key === 'H') home();
         if (e.key === '/') { e.preventDefault(); E.search.focus(); }
+        if (e.key >= '1' && e.key <= '5') $$('.tab', root)[+e.key - 1]?.click();
+        if (e.key === 'Tab') { e.preventDefault(); setPage(PAGES[(PAGES.indexOf(page) + (e.shiftKey ? 2 : 1)) % 3]); }
       });
       // search
       const inp = E.search, res = E['search-res'];
@@ -1323,16 +1198,7 @@ export function createHUD() {
       inp.onkeydown = (e) => { if (e.key === 'Enter') res.querySelector('div')?.onmousedown(); };
       inp.onblur = () => setTimeout(() => (res.innerHTML = ''), 150);
 
-      // heat map uses the real road network, pre-projected into canvas space
-      {
-        const cv = E.heat, sc = (cv.height / (RADIUS * 2)) * 1.6, ox = cv.width / 2, oy = cv.height / 2;
-        heatRoads = c.roads.filter((r) => r.cls <= 3 && r.pts.some(([x, z]) => Math.hypot(x, z) < RADIUS)).map((r) => {
-          const q = new Float32Array(r.pts.length * 2);
-          r.pts.forEach(([x, z], i) => { q[i * 2] = ox + x * sc; q[i * 2 + 1] = oy + z * sc; });
-          const [mx, mz] = r.pts[Math.floor(r.pts.length / 2)];
-          return { cls: r.cls, w: r.cls === 0 ? 0 : r.cls === 1 ? 1 : 2, q, mx, mz };
-        });
-      }
+      heatRoads = c.roads; // handed to the heat widget on its first draw
 
       // world-anchored labels
       addAnchor('reticle', '', `<svg viewBox="0 0 132 132">
@@ -1345,6 +1211,9 @@ export function createHUD() {
       spireCo.box.onclick = home;
       const routeCo = addAnchor('callout', 'route-co', `<div class="co-ic">${ic('car')}</div><div><b id="co-min" class="lv">12 min</b><small id="co-km">4.8 km</small></div><span class="co-id mono">AV-7F3A</span>`, ctx.route.state.mid.clone().setY(60));
       routeCo.box.onclick = () => api.setMode('chase');
+      sigCo = addAnchor('callout', 'sig-co', `<div class="lamp"><i></i><i></i><i></i></div><div><b id="sgc-t">--</b><small id="sgc-n">SIGNAL</small></div><span class="co-id mono" id="sgc-id">V2I</span>`, new THREE.Vector3(), null);
+      sigCo.hide = true;
+      features.attach(c, (x, z) => { const r = roadAt(x, z); return r ? roadName(r.name) : ''; });
       ctx.pins.pins.forEach((p, i) => {
         const code = 'POI-' + pad(i + 1);
         const a = addAnchor('pin', '', `<i></i><b>${p.place.name.toUpperCase()}</b><small>${code} · ${p.place.kind.toUpperCase()}</small><em class="code">${code}</em>`, p.anchor.clone().setY(p.anchor.y + 18), null, { id: p.place.id });
@@ -1374,6 +1243,7 @@ export function createHUD() {
 
   function update(t, dt, { canvas, doThumbs, mode }) {
       if (!ctx) return;
+      tNow = t;
       fpsAcc += dt; fpsN++; frameN++;
       const s = ctx.route.state, camera = ctx.camera;
       if (mode !== curMode && mode) curMode = mode;
@@ -1394,15 +1264,12 @@ export function createHUD() {
       if (!booted) return;
 
       // mini car (30 Hz)
-      if (car && frameN % 2 === 0) {
-        car.g.rotation.y = t * 0.6;
-        car.ring.scale.setScalar(1 + ((t * 0.7) % 1) * 0.2);
-        car.ring.material.opacity = 0.5 * (1 - ((t * 0.7) % 1));
-        car.r.render(car.sc, car.cam);
+      if (car && frameN % 2 === 0 && page !== 'city') {
+        car.render(t);
       }
 
       // thumbnails = live crops of the main framebuffer
-      if (doThumbs) {
+      if (doThumbs && page === 'nav') {
         const k = canvas.width / innerWidth;
         const sp = V.copy(placeAnchor).project(camera);
         const onScr = sp.z < 1 && Math.abs(sp.x) < 1 && Math.abs(sp.y) < 1; // anchor behind / off camera: watch the centre instead
@@ -1425,7 +1292,7 @@ export function createHUD() {
       slow += dt;
       if (slow > 0.2) { slowUpdate(slow, mode); slow = 0; }
       mid += dt;
-      if (mid > 0.1) { telemetry(mode, mid); mid = 0; }
+      if (mid > 0.1) { telemetry(mode, mid); signalHud(features.fast(t, { speed })); mid = 0; }
       sec += dt;
       if (sec > 1) {
         sec = 0;
@@ -1445,12 +1312,14 @@ export function createHUD() {
       setTf(E['nav-fill'], `scaleX(${p.toFixed(4)})`);
       setTf(E['nav-knob'], `translateX(${(p * NAV_TRACK).toFixed(1)}px)`);
 
-      if (frameN % 3 === 0) drawBars(t);
-      if (frameN % 2 === 0) drawWave(t);
-      if (frameN % 3 === 1) drawGlobe(t);
-      if (frameN % 2 === 1) drawAlti(camera.position.y, ctx.controls.target.y);
+      // widgets only draw when their panel is on the current page (traffic: NAV, system: NAV + VEHICLE)
+      if (frameN % 3 === 0 && page === 'nav') drawBars(t);
+      if (frameN % 3 === 2 && page !== 'city') drawWave(t);
+      if (frameN % 4 === 1) drawGlobe(t);
+      if (frameN % 2 === 1 && page === 'city') drawAlti(camera.position.y, ctx.controls.target.y);
+      features.draw(t, frameN, page);
       heatT += dt;
-      if (heatT > 0.25) { heatT = 0; drawHeat(t); }
+      if (heatT > 0.25 && page === 'nav') { heatT = 0; drawHeat(t); }
 
       flickT -= dt;
       if (flickT < 0) {

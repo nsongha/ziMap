@@ -1,0 +1,29 @@
+/* HUD instrument widgets (src/hud/widgets/*). Selectors here are used only by these widgets. */
+
+/* terrain profile: canvas injected into .elev-chart replaces the template SVG + now-marker */
+.elev-chart.w-on > svg, .elev-chart.w-on > .elev-now { display: none; }
+.w-elev { display: block; width: 100%; height: 30px; }
+
+/* place sparkline extras */
+.w-spark .w-spark-base { stroke: rgba(130, 190, 235, 0.18); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.w-spark .w-spark-hi { stroke: rgba(62, 232, 156, 0.25); stroke-width: 1; stroke-dasharray: 1 2; vector-effect: non-scaling-stroke; }
+.w-spark .w-spark-area { fill: rgba(62, 232, 156, 0.1); stroke: none; }
+.w-spark .w-spark-dot { fill: #eafff4; stroke: none; filter: drop-shadow(0 0 2px var(--green)); }
+
+/* 24 h weather curve */
+.w-wx { display: block; overflow: visible; }
+.w-wx .w-wx-grid { stroke: rgba(130, 190, 235, 0.1); stroke-width: 1; stroke-dasharray: 1 3; shape-rendering: crispEdges; }
+.w-wx .w-wx-base { stroke: rgba(130, 190, 235, 0.3); stroke-width: 1; shape-rendering: crispEdges; }
+.w-wx .w-wx-tick { stroke: rgba(130, 190, 235, 0.22); stroke-width: 1; shape-rendering: crispEdges; }
+.w-wx .w-wx-tick.maj { stroke: rgba(130, 190, 235, 0.5); }
+.w-wx .w-wx-rain rect { fill: rgba(183, 140, 255, 0.6); shape-rendering: crispEdges; }
+.w-wx .w-wx-rp { font: 500 6.5px var(--f-mono); fill: rgba(183, 140, 255, 0.8); text-anchor: start; }
+.w-wx .w-wx-area { fill: url(#wxg2); }
+.w-wx .w-wx-line { fill: none; stroke: var(--amber); stroke-width: 1.2; stroke-linejoin: round; }
+.w-wx .w-wx-now { stroke: rgba(255, 180, 77, 0.45); stroke-width: 1; stroke-dasharray: 1 2; shape-rendering: crispEdges; }
+.w-wx circle { fill: #03070c; stroke: var(--amber); stroke-width: 1; }
+.w-wx circle.w-wx-live { fill: #fff3df; stroke: none; filter: drop-shadow(0 0 3px var(--amber)); }
+.w-wx text { font: 500 8px var(--f-mono); fill: var(--mid); text-anchor: middle; letter-spacing: 0.02em; }
+.w-wx text.now { fill: var(--hi); font-weight: 600; }
+.w-wx text.hi { fill: var(--amber); }
+.w-wx text.lo { fill: var(--txt); }

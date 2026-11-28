@@ -464,25 +464,59 @@ export function buildRoute(roads, U) {
   dest.position.set(0, 12, 70);
   group.add(dest);
 
-  const DURATION = 70; // seconds per loop
-  const tmp = new THREE.Vector3(), tan = new THREE.Vector3();
-  const state = { progress: 0, length, pos: new THREE.Vector3(), dir: new THREE.Vector3(), mid: curve.getPointAt(0.45) };
+  // ---- speed-based driving: cruise, accel/decel limits, corner slowdown, stop lines (governor)
+  const CRUISE = 14, ACCEL = 2.2, BRAKE = 2.6, BRAKE_MAX = 6.5;
+  const nav = { s: 0, v: 0, dwell: 0, governor: null };
+  const tmp = new THREE.Vector3(), tan = new THREE.Vector3(), tan2 = new THREE.Vector3();
+  const state = { progress: 0, length, pos: new THREE.Vector3(), dir: new THREE.Vector3(), mid: curve.getPointAt(0.45), speed: 0, stopped: true, s: 0 };
+  const CHEV_C = chev.material.color.clone(), CHEV_E = chevEdge.material.color.clone();
+  const sstep = (a, b, x) => { const k = Math.min(1, Math.max(0, (x - a) / (b - a))); return k * k * (3 - 2 * k); };
 
   return {
-    group, curve, state,
-    update(t) {
-      const p = (t / DURATION) % 1;
+    group, curve, state, points: pts,
+    /** fn(s, v, t) -> stop position along the route (m) or null; installed by signals.js */
+    setGovernor(fn) { nav.governor = fn; },
+    update(t, dt = 0, camera = null) {
+      if (nav.dwell > 0) {
+        // arrived at the spire: wait a moment, then start the loop again
+        nav.dwell -= dt;
+        if (nav.dwell <= 0) { nav.s = 0; nav.v = 0; }
+      } else if (dt > 0) {
+        const p0 = nav.s / length;
+        curve.getTangentAt(p0, tan);
+        curve.getTangentAt(Math.min(1, (nav.s + 40) / length), tan2);
+        let vMax = CRUISE * (1 - 0.55 * sstep(0.25, 1.3, tan.angleTo(tan2)));
+        let stopAt = length - 2;
+        const g = nav.governor ? nav.governor(nav.s, nav.v, t) : null;
+        if (g != null && g < stopAt) stopAt = g;
+        const d = stopAt - nav.s;
+        vMax = Math.min(vMax, Math.sqrt(2 * BRAKE * Math.max(d, 0)));
+        nav.v = nav.v < vMax ? Math.min(vMax, nav.v + ACCEL * dt) : Math.max(vMax, nav.v - BRAKE_MAX * dt);
+        if (d >= 0 && d < 0.4 && nav.v < 0.5) { nav.v = 0; nav.s = Math.max(nav.s, stopAt); }
+        nav.s = Math.min(nav.s + nav.v * dt, length);
+        if (nav.s >= length - 2.5 && nav.v < 0.3) nav.dwell = 4;
+      }
+      const p = Math.min(nav.s / length, 1);
       state.progress = p;
+      state.s = nav.s;
+      state.speed = nav.v;
+      state.stopped = nav.v < 0.3;
       RU.uProgress.value = p;
       curve.getPointAt(p, tmp);
       curve.getTangentAt(p, tan);
       vehicle.position.copy(tmp);
       vehicle.rotation.y = Math.atan2(tan.x, tan.z);
       state.pos.copy(tmp); state.dir.copy(tan);
-      ghostHead.material.opacity = 0.55 + 0.25 * Math.sin(t * 6);
+      // close to the camera (chase) the car glow calms down; the x-ray head marker is only for orbit
+      const camD = camera ? camera.position.distanceTo(tmp) : 2000;
+      const farK = sstep(350, 1100, camD);
+      ghostHead.material.opacity = (0.55 + 0.25 * Math.sin(t * 6)) * farK;
+      vglow.material.opacity = 0.35 + 0.65 * farK;
+      chev.material.color.copy(CHEV_C).multiplyScalar(0.35 + 0.65 * farK);
+      chevEdge.material.color.copy(CHEV_E).multiplyScalar(0.45 + 0.55 * farK);
       const k = (t * 1.2) % 1;
       pulse.scale.setScalar(1 + k * 2.5);
-      pulse.material.opacity = 1 - k;
+      pulse.material.opacity = (1 - k) * (state.stopped ? 0.3 : 1) * (0.35 + 0.65 * farK);
       dest.scale.setScalar(80 + Math.sin(t * 5) * 20);
     },
   };
