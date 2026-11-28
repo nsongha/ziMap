@@ -20,4 +20,5 @@ npm run dev        # http://localhost:5199
 - `src/hud/`: HUD (DOM + canvas), mock data, icons
 - `src/main.js`: renderer, bloom + lens post-processing, camera director (intro / orbit / chase / fly-to)
 
-Map data © OpenStreetMap contributors (ODbL).
+## License
+Code: MIT (see `LICENSE`). Map data in `public/city.json` © OpenStreetMap contributors, available under the ODbL.
