@@ -1,4 +1,4 @@
-# ziMap: Orbital Map (Neo Saigon)
+# ziMap (Neo Saigon)
 
 A just-for-fun "Hollywood movie" map: a 3D District 1 (Saigon) built from real OpenStreetMap data,
 smothered in a deliberately over-the-top HUD. Every number on it is mock data.

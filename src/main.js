@@ -161,7 +161,7 @@ const api = {
   home() { api.setMode('orbit'); flyTo(new THREE.Vector3(1250, 680, 1450), new THREE.Vector3(0, 180, 0)); },
   optimize() { U.uScan.value = 0; scanT0 = clock.elapsedTime; hud.glitch(0.6); },
 };
-hud.attach(api, { stats: world.stats, roads: world.roads, route, pins, craft, camera, controls, signals });
+hud.attach(api, { stats: world.stats, roads: world.roads, route, pins, craft, camera, controls, signals, traffic });
 
 // ---------------------------------------------------------------- loop
 const clock = new THREE.Clock();

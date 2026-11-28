@@ -1,5 +1,5 @@
 /* ==========================================================================
-   ORBITAL MAP HUD
+   ZIMAP HUD
    Dark cockpit glass. Chamfered, asymmetric frames drawn with clip-path
    (fill = ::before, hairline frame = ::after). Glow is for focal accents only:
    LEDs, live values (.lv), the active tab, primary plates, the route knob, alerts.

@@ -7,6 +7,10 @@
 // dark -> teal -> amber -> white ramp. Contours are marching squares on the same grid.
 // The road layer (faint hairlines) and the frame are cached per size; only the field,
 // contours and markers are redrawn (the HUD calls this at ~4 Hz).
+//
+// When the live simulation is attached (ctx.traffic), the field is its vehicle density grid
+// (resampled + lightly blended with the road base) and is only rebuilt when density.version
+// changes; hotspots then come from traffic.hotspots with their real road names.
 import { fit2d, offscreen, PAL, rgba, label, hline, vline, RAMP, rampCss, clamp, timed } from './common.js';
 
 const LEVELS = [0.3, 0.5, 0.7, 0.86];
@@ -138,6 +142,41 @@ export function createHeat(canvas) {
   }
 
   const hot = [], nameCache = new Map();
+  let densV = -1, densLay = null;
+  function colourise() {
+    const d = img.data;
+    for (let i = 0; i < field.length; i++) {
+      const v = Math.min(255, Math.max(0, Math.round(field[i] * 255))) * 3;
+      d[i * 4] = RAMP[v]; d[i * 4 + 1] = RAMP[v + 1]; d[i * 4 + 2] = RAMP[v + 2]; d[i * 4 + 3] = 255;
+    }
+    imgCv.getContext('2d').putImageData(img, 0, 0);
+  }
+  /** live vehicle density (n x n over [-half, half]^2, row-major z then x) -> view grid */
+  function fieldFromDensity(D) {
+    const { sc, ox, oy, vx0, vy0, cx, cy } = lay, n = D.n, half = D.half, data = D.data, inv = 1 / fieldMax.v, k = n / (2 * half);
+    for (let j = 0; j < GH; j++) {
+      const wz = (vy0 + (j + 0.5) * cy - oy) / sc, gz = (wz + half) * k - 0.5, z0 = Math.floor(gz), fz = gz - z0;
+      const za = clamp(z0, 0, n - 1) * n, zb = clamp(z0 + 1, 0, n - 1) * n;
+      for (let i = 0; i < GW; i++) {
+        const wx = (vx0 + (i + 0.5) * cx - ox) / sc, gx = (wx + half) * k - 0.5, x0 = Math.floor(gx), fx = gx - x0;
+        const xa = clamp(x0, 0, n - 1), xb = clamp(x0 + 1, 0, n - 1);
+        const v = (data[za + xa] * (1 - fx) + data[za + xb] * fx) * (1 - fz) + (data[zb + xa] * (1 - fx) + data[zb + xb] * fx) * fz;
+        const o = j * GW + i;
+        field[o] = base[o] * inv * 0.22 + v * 1.25;
+      }
+    }
+    blur(field, tmp, 1);
+    for (let i = 0; i < field.length; i++) field[i] = 1 - Math.exp(-field[i] * 1.7);
+    colourise();
+  }
+  /** live hotspots -> view-grid entries [value 0..1, gi, gj, name] */
+  function liveHot(list) {
+    const { sc, ox, oy, vx0, vy0, cx, cy } = lay;
+    hot.length = 0;
+    for (const h of [...list].sort((a, b) => b.value - a.value).slice(0, 3)) {
+      hot.push([clamp(h.value / 100, 0, 1), (ox + h.x * sc - vx0) / cx - 0.5, (oy + h.z * sc - vy0) / cy - 0.5, h.name ? ascii(h.name) : null, h.x, h.z]);
+    }
+  }
   function computeField(tau) {
     const { sc, ox, oy, vx0, vy0, cx, cy } = lay;
     const inv = 1 / fieldMax.v;
@@ -160,13 +199,10 @@ export function createHeat(canvas) {
     blur(field, tmp, 1);
     // tone-map to 0..1
     for (let i = 0; i < field.length; i++) field[i] = 1 - Math.exp(-field[i] * 1.6);
-    // colourise
-    const d = img.data;
-    for (let i = 0; i < field.length; i++) {
-      const v = Math.min(255, Math.max(0, Math.round(field[i] * 255))) * 3;
-      d[i * 4] = RAMP[v]; d[i * 4 + 1] = RAMP[v + 1]; d[i * 4 + 2] = RAMP[v + 2]; d[i * 4 + 3] = 255;
-    }
-    imgCv.getContext('2d').putImageData(img, 0, 0);
+    colourise();
+    computeHot();
+  }
+  function computeHot() {
     // hotspots: top local maxima, separated
     hot.length = 0;
     const cand = [];
@@ -230,7 +266,13 @@ export function createHeat(canvas) {
     if (!samples) return;
     // slow time scrub: the playhead sweeps the last 60 min every 30 s
     const SCRUB = 30, ph = (t % SCRUB) / SCRUB, tau = t * 0.35;
-    computeField(tau);
+    const T = ctx?.traffic ?? (import.meta.env.DEV ? window.__dbg?.traffic : undefined), D = T?.density;
+    if (D?.data && D.n) {
+      // live: rebuild only when the sim publishes a new grid (or the layout changed)
+      if (D.version !== densV || densLay !== lay) { densV = D.version; densLay = lay; fieldFromDensity(D); }
+    } else computeField(tau);
+    if (T?.hotspots?.length) liveHot(T.hotspots);
+    else if (D?.data) computeHot();
     g.save(); g.beginPath(); g.rect(vx0, vy0, vw, vh); g.clip();
     g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high';
     g.drawImage(imgCv, vx0, vy0, vw, vh);
@@ -282,8 +324,8 @@ export function createHeat(canvas) {
       g.fillStyle = rampCss(hs[0]); g.fillRect(3, y - 4.5, 2, 5);
       label(g, 'H' + (n + 1), 8, y, { size: 6.5, color: PAL.hi, weight: 600 });
       label(g, (hs[0] * 100).toFixed(0), vx0 - 4, y, { size: 6.5, color: n === 0 ? PAL.amber : PAL.txt, weight: 600, align: 'right' });
-      const key = hs[1] * 4096 + hs[2];
-      let nm = nameCache.get(key);
+      const key = Math.round(hs[1]) * 4096 + Math.round(hs[2]);
+      let nm = hs[3] || nameCache.get(key);
       if (nm === undefined) { nm = nearestName(wx, wz); nameCache.set(key, nm); }
       label(g, nm.length > 16 ? nm.slice(0, 15) + '…' : nm, 8, y + 7.5, { size: 6, color: PAL.muted });
     });

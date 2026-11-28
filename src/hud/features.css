@@ -292,3 +292,24 @@
 .ch-tiles { grid-template-columns: repeat(5, 1fr); margin-top: 8px; padding-top: 8px; background: linear-gradient(var(--line-2) 0 0) 0 0 / 100% 1px no-repeat; }
 /* while holding at a red, the HOLD banner takes the mode-badge line */
 #hud:has(.navbar.hold) .mode-badge { opacity: 0; }
+
+/* ---------------------------------------------------------------- live traffic additions */
+.sg-q { font-size: 8px; color: var(--mid); letter-spacing: 0.06em; }
+.sg-q b { font: 600 11px/1 var(--f-mono); color: var(--hi); }
+.sg-list li { grid-template-columns: 16px 1fr 34px 24px 7px 18px; }
+.sg-list .q { font-size: 8px; color: var(--amber); text-align: right; }
+
+.rn-tiles { display: grid; grid-template-columns: 1fr 0.9fr 0.9fr 1fr 1.3fr; }
+.rn-tiles > div { display: grid; gap: 2px; align-content: start; padding-left: 8px; background: linear-gradient(var(--line) 0 0) 0 2px / 1px 24px no-repeat; }
+.rn-tiles > div:first-child { padding-left: 0; background: none; }
+.rn-tiles b { font: 600 18px/1 var(--f-ui); color: var(--hi); }
+.rn-tiles .seg { margin-top: 2px; }
+.rn-list { list-style: none; margin: 8px 0 0; padding: 4px 0 0; background: linear-gradient(var(--line-2) 0 0) 0 0 / 100% 1px no-repeat; }
+.rn-list li { display: grid; grid-template-columns: 88px 44px 1fr 36px 26px; align-items: center; gap: 0 8px; height: 16px; font: 600 9.5px/1 var(--f-ui); letter-spacing: 0.14em; color: var(--txt); }
+.rn-list li > b { font-size: 11px; font-weight: 500; color: var(--hi); text-align: right; }
+#hud .rn-list u { font-size: 8px; margin: 0; }
+.rn-bar { position: relative; height: 4px; overflow: hidden; background: var(--hatch), rgba(var(--c-rgb), 0.07); }
+.rn-bar i { position: absolute; inset: 0; background: var(--c); transform-origin: 0 0; transform: scaleX(0); transition: transform 0.5s cubic-bezier(0.2, 0.8, 0.2, 1); }
+.rn-bar i.slow { background: var(--amber); } .rn-bar i.jam { background: var(--red); }
+.rn-bar::after { content: ''; position: absolute; inset: 0; background: repeating-linear-gradient(90deg, transparent 0 calc(20% - 1px), rgba(1, 4, 8, 0.9) calc(20% - 1px) 20%); }
+.ticker-in .tk-live { color: var(--hi); font-weight: 500; letter-spacing: 0.04em; white-space: pre; }

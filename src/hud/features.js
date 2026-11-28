@@ -11,6 +11,7 @@ import * as THREE from 'three';
 import { ic } from './icons.js';
 import { walker } from './mock.js';
 import './features.css';
+import { trafficQueue, CLASSES } from './trafficLink.js';
 
 const pad = (n, w = 2) => String(Math.floor(Math.abs(n))).padStart(w, '0');
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -182,12 +183,26 @@ function template() {
           <small>STOP LINE</small>
           <div class="sg-dist"><b id="sg-dist">---</b><u>m</u></div>
           <span class="mono sg-name" id="sg-name">--</span>
+          <span class="mono sg-q">QUEUE <b id="sg-q">--</b> veh</span>
         </div>
       </div>
       <div class="sg-tl"><div class="tl-bar" id="sg-tl"><i class="r"></i><i class="g"></i><i class="a"></i><span class="tl-cur" id="sg-cur"></span></div>
         <div class="tl-l mono"><span id="sg-cyc">CYCLE --s</span><span id="sg-split">R-- G-- A--</span></div></div>
       <div class="sg-glosa" id="sg-glosa"><span class="gl-ic">${ic('straight')}</span><span id="sg-adv">--</span></div>
-      <ul class="sg-list" id="sg-list">${[0, 1, 2].map((i) => `<li><span class="mono dim">${pad(i + 2)}</span><span class="nm mono" id="sgl-n-${i}">--</span><span class="mono" id="sgl-d-${i}">--</span><i id="sgl-c-${i}"></i><b class="mono" id="sgl-t-${i}">--</b></li>`).join('')}</ul>
+      <ul class="sg-list" id="sg-list">${[0, 1, 2].map((i) => `<li><span class="mono dim">${pad(i + 2)}</span><span class="nm mono" id="sgl-n-${i}">--</span><span class="mono" id="sgl-d-${i}">--</span><span class="mono q" id="sgl-q-${i}">--</span><i id="sgl-c-${i}"></i><b class="mono" id="sgl-t-${i}">--</b></li>`).join('')}</ul>
+    </section>`,
+    // ---------------------------------------------------------------- CITY + VEHICLE: live road network (traffic sim)
+    roadnet: /* html */ `
+    <section class="panel t3 m roadnet panel-in" data-pg="city veh" style="--d:.75s" data-sn="NET-SIM · OSM GRAPH · D1">
+      ${ph('ROAD NETWORK', 'NET·01', `${SYNC}<span class="tag" id="rn-tag">MODEL</span>`)}
+      <div class="rn-tiles">
+        <div><small>ACTIVE</small><span><b id="rn-n">--</b><u>veh</u></span></div>
+        <div><small>STOPPED</small><span><b id="rn-s">--</b></span></div>
+        <div><small>AT RED</small><span><b id="rn-r" class="amber">--</b></span></div>
+        <div><small>AVG SPEED</small><span><b id="rn-v">--</b><u>km/h</u></span></div>
+        <div><small>CONGESTION</small><span><b id="rn-c">--</b><u>%</u></span>${seg('rn-cs', 10)}</div>
+      </div>
+      <ul class="rn-list">${CLASSES.map((c) => `<li><span>${c.toUpperCase()}</span><b class="mono" id="rn-cn-${c}">--</b><span class="rn-bar"><i id="rn-cb-${c}"></i></span><b class="mono" id="rn-cv-${c}">--</b><u>km/h</u></li>`).join('')}</ul>
     </section>`,
     // ---------------------------------------------------------------- VEHICLE page
     power: /* html */ `
@@ -277,7 +292,7 @@ export function createFeatures(root) {
     for (const p of el.children) p.classList.toggle('on', on.includes(p.dataset.s));
   };
 
-  let ctx = null, roadName = () => '';
+  let ctx = null, roadName = () => '', getTraffic = () => undefined;
   const V = new THREE.Vector3();
 
   // ---------------------------------------------------------------- air quality
@@ -546,8 +561,23 @@ export function createFeatures(root) {
   }
   const SIGC = { red: '#ff4b4b', amber: '#ffb44d', green: '#3ee89c' };
   let sig = { ahead: null, upcoming: [], stopped: false };
+  const qCache = new Map();
+  let qT = 0;
+  function queueOf(u, t) {
+    if (!u) return null;
+    const T = sig.live ? getTraffic() : null;
+    if (T?.queueAt) return qCache.get(u.i) ?? null;
+    // model: queues build through the red, discharge through the green
+    const st = u.st;
+    return st.color === 'red' ? Math.round((st.red - st.remain) * 0.45 + 2) : st.color === 'amber' ? 3 : Math.max(0, Math.round(st.remain * 0.12 - 1));
+  }
   function signalUpdate(t, spdKmh) {
     sig = sigRead(t);
+    const T = sig.live ? getTraffic() : null;
+    if (T?.queueAt && t - qT > 0.5) {
+      qT = t;
+      for (const u of sig.upcoming.slice(0, 4)) qCache.set(u.i, trafficQueue(T, u.i));
+    }
     const a = sig.ahead, panel = E['sg-ph']?.closest('.signal');
     if (!a) {
       txt(E['sg-ph'], 'NO SIGNAL'); d7(E['sg-d0'], null); d7(E['sg-d1'], null); txt(E['sg-dist'], '---'); txt(E['sg-name'], 'CLEAR TO DESTINATION'); txt(E['sg-adv'], 'NO CONTROLLED JUNCTIONS AHEAD');
@@ -562,6 +592,8 @@ export function createFeatures(root) {
     dash(E['sg-arc'], (st.remain / phaseDur) * 100);
     txt(E['sg-dist'], String(Math.round(a.dist)));
     txt(E['sg-name'], a.name.slice(0, 22));
+    const q0 = queueOf(a, t);
+    txt(E['sg-q'], q0 == null ? '--' : String(q0));
     const pos = st.color === 'red' ? st.red - st.remain : st.color === 'green' ? st.red + st.green - st.remain : st.red + st.green + st.amber - st.remain;
     setTf(E['sg-cur'], `translateX(${((pos / st.cycle) * 100).toFixed(1)}%)`);
     const tl = E['sg-tl'];
@@ -597,9 +629,34 @@ export function createFeatures(root) {
       txt(E['sgl-n-' + k], u ? u.name.slice(0, 13) : '--');
       txt(E['sgl-d-' + k], u ? (u.dist >= 1000 ? (u.dist / 1000).toFixed(1) + 'k' : Math.round(u.dist) + 'm') : '');
       txt(E['sgl-t-' + k], u ? pad(Math.ceil(u.st.remain)) : '');
+      const qk = queueOf(u, t);
+      txt(E['sgl-q-' + k], u && qk != null ? 'Q' + qk : '');
       css(E['sgl-c-' + k], 'background', u ? SIGC[u.st.color] : 'transparent');
     }
     return sig;
+  }
+
+  // ---------------------------------------------------------------- road network readout (live sim, else model)
+  const rnW = { n: walker(2980, 2900, 3050, 6), s: walker(420, 300, 620, 12), r: walker(240, 160, 330, 8), v: walker(21, 14, 28, 0.4) };
+  const RN_MOCK = { trunk: [180, 34], primary: [620, 26], secondary: [710, 22], tertiary: [640, 18], residential: [830, 12] };
+  function roadnetUpdate(ts) {
+    const T = getTraffic(), live = !!ts;
+    const n = live ? ts.count : Math.round(rnW.n()), stp = live ? ts.stopped : Math.round(rnW.s()), red = live ? ts.atRed : Math.round(rnW.r());
+    const v = live ? ts.avgKmh : rnW.v(), cong = live ? ts.congestion : stp / n;
+    txt(E['rn-tag'], live ? 'LIVE SIM' : 'MODEL');
+    E['rn-tag']?.classList.toggle('live', live);
+    txt(E['rn-n'], thousands(n)); txt(E['rn-s'], thousands(stp)); txt(E['rn-r'], thousands(red)); txt(E['rn-v'], v.toFixed(1));
+    txt(E['rn-c'], String(Math.round(cong * 100))); segSet(E['rn-cs'], cong);
+    const bc = T?.byClass;
+    for (const c of CLASSES) {
+      const o = bc?.[c], cnt = o ? o.count : Math.round(RN_MOCK[c][0] * n / 2980), kmh = o ? o.avgSpeedKmh : RN_MOCK[c][1] * (v / 21);
+      txt(E['rn-cn-' + c], thousands(cnt));
+      txt(E['rn-cv-' + c], kmh.toFixed(1));
+      bar(E['rn-cb-' + c], kmh / 50);
+      const el = E['rn-cb-' + c];
+      const lv = kmh < 8 ? 'jam' : kmh < 16 ? 'slow' : '';
+      if (el && el._lv !== lv) { el._lv = lv; el.className = lv; }
+    }
   }
 
   // ---------------------------------------------------------------- vehicle model (powertrain / energy / chassis)
@@ -675,7 +732,7 @@ export function createFeatures(root) {
   }
 
   return {
-    attach(c, rn) { ctx = c; roadName = rn; },
+    attach(c, rn, getT) { ctx = c; roadName = rn; getTraffic = getT || (() => undefined); },
     get signal() { return sig; },
     car,
     /** 10 Hz: live countdowns */
@@ -683,6 +740,7 @@ export function createFeatures(root) {
     /** 5 Hz: data panels (only the visible page writes to the DOM) */
     slow(edt, info) {
       vehicleUpdate(edt, info);
+      if (info.page !== 'nav') roadnetUpdate(info.traffic);
       if (info.page === 'city') {
         aqUpdate(edt); gridUpdate(); riverUpdate(new Date()); radarList(); spireUpdate(info.t);
         txt(E['rf-dbm'], String(-90 + Math.round(Math.random() * 6))); txt(E['rf-snr'], String(12 + Math.round(Math.random() * 5)));

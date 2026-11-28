@@ -13,6 +13,7 @@ import { ic } from './icons.js';
 import { PLACES, SPIRE, TRANSIT, FORECAST, ALERTS, TICKER, BOOT_LINES, SUBSYSTEMS, ROUTE_OPTS, walker } from './mock.js';
 import { project, unproject, RADIUS } from '../util.js';
 import { FEATURE_HTML, createFeatures } from './features.js';
+import { trafficOf, trafficStats } from './trafficLink.js';
 import { createCarHolo } from './widgets/carHolo.js';
 import { createGlobe } from './widgets/globe.js';
 import { createHeat } from './widgets/heat.js';
@@ -35,7 +36,7 @@ const card = (deg) => COMPASS[Math.round(wrap360(deg) / 22.5) % 16];
 const signed = (v, w = 4, d = 0) => (v < 0 ? '-' : '+') + Math.abs(v).toFixed(d).padStart(w + (d ? d + 1 : 0), '0');
 const hhmm = (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 const hms = (d) => `${hhmm(d)}:${pad(d.getSeconds())}`;
-const thousands = (n) => Math.round(n).toLocaleString('en-US');
+const thousands = (n) => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ','); // toLocaleString is slow per frame
 /** OSM names are Vietnamese; the HUD speaks plain upper-case ASCII */
 const roadName = (s) => (s || '').replace(/^Hẻm\b/i, 'Alley').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D').toUpperCase();
 const uptime = (s) => `${Math.floor(s / 86400)}d ${pad((s / 3600) % 24)}:${pad((s / 60) % 60)}:${pad(s % 60)}`;
@@ -76,7 +77,7 @@ function template() {
   <header class="topbar panel-in" style="--d:0s">
     <div class="brand">
       <div class="brand-logo">${ic('logo')}</div>
-      <div><div class="brand-name">ORBITAL <span>MAP</span></div><div class="brand-sub">NAVIGATE BEYOND LIMITS <em>v9.4.1</em></div></div>
+      <div><div class="brand-name">ZI<span>MAP</span></div><div class="brand-sub">NAVIGATE BEYOND LIMITS <em>v9.4.1</em></div></div>
     </div>
     <nav class="tabs">${TABS.map(([t, pg], i) => `<button class="tab ${i === 0 ? 'on' : ''} ${pg ? '' : 'lock'}" data-page="${pg}"><kbd>${i + 1}</kbd>${t}</button>`).join('')}</nav>
     <div class="top-right">
@@ -266,7 +267,7 @@ function template() {
         </li>`).join('')}
       </ul>
     </section>
-    ${F.chassis}${F.radar}${F.rf}${F.spire}
+    ${F.chassis}${F.radar}${F.rf}${F.spire}${F.roadnet}
   </div>
 
   <section class="navbar t1 panel-in" style="--d:.6s">
@@ -293,7 +294,7 @@ function template() {
     <div class="env-row mono"><span><span class="arr" id="wind-arr">${ic('bearing')}</span><b id="wind-dir">NE 042°</b></span><span>P <b id="pres">1008</b> hPa</span><span>PM2.5 <b id="pm25">12</b></span></div>
   </section>
 
-  <section class="panel t3 sys m panel-in" data-pg="nav veh" style="--d:.75s" data-sn="ORBITAL OS 9.4.1 · KRN 7.12">
+  <section class="panel t3 sys m panel-in" data-pg="nav veh" style="--d:.75s" data-sn="ZIMAP OS 9.4.1 · KRN 7.12">
     ${ph('SYSTEM STATUS', 'SYS·00', `${SYNC}<span class="tag live">NOMINAL</span>`)}
     <ul class="sys-list">
       ${SUBSYSTEMS.map((s, i) => `<li><i class="led ${s.led}"></i><span>${s.name}</span><b id="ss-${i}">--</b><span class="up mono">UP <span id="su-${i}">--</span></span>${gbar('sl-' + i)}</li>`).join('')}
@@ -383,7 +384,7 @@ export function createHUD() {
   const SWEEP_T0 = 1.1, SWEEP_DUR = 1.5;
   function boot() {
     const pre = $('#boot-log'), bar0 = $('#boot-bar'), box = bootEl.querySelector('.boot-box');
-    box.insertAdjacentHTML('afterbegin', '<div class="boot-head"><span><i class="led"></i>ORBITAL OS · SECURE BOOT</span><span id="boot-hex">0x00000000</span></div>');
+    box.insertAdjacentHTML('afterbegin', '<div class="boot-head"><span><i class="led"></i>ZIMAP OS · SECURE BOOT</span><span id="boot-hex">0x00000000</span></div>');
     box.insertAdjacentHTML('beforeend', '<div class="boot-foot"><span id="boot-pct">000%</span><span id="boot-mem">MEM 00000 / 65536 MB</span><span>NODE HCMC-D1 · ORB-7</span></div>');
     bootEl.insertAdjacentHTML('beforeend', '<div class="boot-frame"><i></i><i></i><i></i><i></i></div><div class="boot-scan"></div>');
     const N = BOOT_LINES.length;
@@ -566,10 +567,11 @@ export function createHUD() {
   const NB = 48;
   const bars = Array.from({ length: NB }, (_, i) => 0.35 + 0.4 * Math.sin(i * 0.18) ** 2 + Math.random() * 0.2);
   let peakIdx = 0;
+  let liveFlow = null, flowMax = 1, barsSeeded = false, tkT = 5;
   function shiftBars() {
     bars.shift();
     const last = bars[bars.length - 1];
-    bars.push(clamp(last + (Math.random() - 0.48) * 0.22, 0.12, 1));
+    bars.push(liveFlow ?? clamp(last + (Math.random() - 0.48) * 0.22, 0.12, 1));
   }
   function drawBars(t) { peakIdx = drawBarsW(E.bars, bars, t); }
   let heatRoads = null, heat = null;
@@ -705,7 +707,8 @@ export function createHUD() {
   })();
 
   // -------------------------------------------------- ticker
-  E.ticker.innerHTML = [...TICKER, ...TICKER].map((t) => `<span><i>◆</i>${t}</span>`).join('');
+  E.ticker.innerHTML = [0, 1].map(() => `<span><i>◆</i><b class="tk-live">D1 NET · AWAITING SIM FEED</b></span>` + TICKER.map((t) => `<span><i>◆</i>${t}</span>`).join('')).join('');
+  const tkLive = $$('.tk-live', root);
 
   // -------------------------------------------------- place card
   let curPlace = SPIRE, placeAnchor = new THREE.Vector3(0, 380, 0), saved = new Set();
@@ -898,7 +901,8 @@ export function createHUD() {
 
     // vehicle + navigation
     speed = s.speed != null ? s.speed * 3.6 : speedW();
-    features.slow(edt, { speed, page, t: tNow });
+    const TRF = trafficOf(ctx), ts = trafficStats(TRF);
+    features.slow(edt, { speed, page, t: tNow, traffic: ts });
     battery = Math.max(12, battery - 0.002);
     const remain = s.length * (1 - s.progress);
     const mins = Math.max(1, Math.round((remain / 1000 / Math.max(speed, 10)) * 60 * 6)); // 6x: traffic is terrible in 2125 too
@@ -946,10 +950,30 @@ export function createHUD() {
     txt(E['wind-dir'], `${card(wdir)} ${pad(wdir, 3)}°`);
     turnArrow(E['wind-arr'], wdir + 180 - headingNow);
 
-    // traffic
-    const avg = bars.reduce((a, b) => a + b, 0) / NB;
-    const flow = 70 + Math.round(avg * 30);
-    to(T.flow, flow); to(T.vol, 1200 + flow * 13); to(T.tfSpd, 18 + (1 - avg) * 30);
+    // traffic: the live simulation when attached (flow, speed, congestion, hotspots), else the model
+    if (ts) {
+      const flowN = ts.flowVehH;
+      flowMax = Math.max(flowMax * 0.999, flowN * 1.2);
+      liveFlow = clamp(flowN / flowMax, 0.08, 1);
+      if (!barsSeeded) { // first live sample: reshape the history around it so the scale is plausible
+        barsSeeded = true;
+        for (let i = 0; i < NB; i++) bars[i] = clamp(liveFlow * (0.78 + 0.22 * Math.sin(i * 0.21 - 1.2)) + (Math.random() - 0.5) * 0.06, 0.08, 1);
+      }
+      bars[NB - 1] = liveFlow;
+      const hs = TRF.hotspots;
+      to(T.flow, Math.round((1 - ts.congestion) * 100)); to(T.vol, flowN); to(T.tfSpd, ts.avgKmh);
+      txt(E['tf-inc'], String(hs ? hs.filter((h) => h.value > 80).length : Math.round(ts.congestion * 6)));
+      tkT += edt;
+      if (tkT > 5) {
+        tkT = 0;
+        const line = `D1 NET ${thousands(ts.count).padStart(5)} VEH · AVG ${ts.avgKmh.toFixed(1).padStart(4)} km/h · ${thousands(ts.stopped).padStart(5)} STOPPED · ${thousands(ts.atRed).padStart(5)} AT RED`;
+        for (const el of tkLive) txt(el, line);
+      }
+    } else {
+      const avg = bars.reduce((a, b) => a + b, 0) / NB;
+      const flow = 70 + Math.round(avg * 30);
+      to(T.flow, flow); to(T.vol, 1200 + flow * 13); to(T.tfSpd, 18 + (1 - avg) * 30);
+    }
     const pm = new Date(d.getTime() - (NB - 1 - peakIdx) * 5 * 60000);
     txt(E['tf-peak'], hhmm(pm));
 
@@ -1213,7 +1237,7 @@ export function createHUD() {
       routeCo.box.onclick = () => api.setMode('chase');
       sigCo = addAnchor('callout', 'sig-co', `<div class="lamp"><i></i><i></i><i></i></div><div><b id="sgc-t">--</b><small id="sgc-n">SIGNAL</small></div><span class="co-id mono" id="sgc-id">V2I</span>`, new THREE.Vector3(), null);
       sigCo.hide = true;
-      features.attach(c, (x, z) => { const r = roadAt(x, z); return r ? roadName(r.name) : ''; });
+      features.attach(c, (x, z) => { const r = roadAt(x, z); return r ? roadName(r.name) : ''; }, () => trafficOf(ctx));
       ctx.pins.pins.forEach((p, i) => {
         const code = 'POI-' + pad(i + 1);
         const a = addAnchor('pin', '', `<i></i><b>${p.place.name.toUpperCase()}</b><small>${code} · ${p.place.kind.toUpperCase()}</small><em class="code">${code}</em>`, p.anchor.clone().setY(p.anchor.y + 18), null, { id: p.place.id });
@@ -1329,6 +1353,12 @@ export function createHUD() {
         el?.animate([{ opacity: 1 }, { opacity: 0.15, translate: '2px 0' }, { opacity: 1 }, { opacity: 0.4 }, { opacity: 1, translate: '0 0' }], { duration: 200, easing: 'steps(5)' });
       }
       toastT -= dt;
-      if (toastT < 0) { toastT = 12 + Math.random() * 8; toast(ALERTS[(Math.random() * ALERTS.length) | 0]); }
+      if (toastT < 0) {
+        toastT = 12 + Math.random() * 8;
+        // every other alert is real when the sim reports a jam
+        const top = trafficOf(ctx)?.hotspots?.reduce((a, b) => (b.value > (a?.value ?? -1) ? b : a), null);
+        if (top && top.value > 80 && Math.random() < 0.5) toast(`CONGESTION ${Math.round(top.value)} · ${roadName(top.name) || 'SECTOR D1'}`);
+        else toast(ALERTS[(Math.random() * ALERTS.length) | 0]);
+      }
   }
 }

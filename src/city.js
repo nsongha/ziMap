@@ -369,56 +369,88 @@ const ROAD_W = { motorway: 18, trunk: 16, primary: 12, secondary: 9, tertiary: 7
 const ROAD_CLS = { motorway: 0, trunk: 0, primary: 0, secondary: 1, tertiary: 2, residential: 3, unclassified: 3, living_street: 3, service: 4 };
 
 const ROAD_VS = /* glsl */ `
-attribute float aU; attribute float aV; attribute float aCls; attribute vec2 aWid;
-varying vec3 vW; varying float vU; varying float vV; varying float vCls; varying vec2 vWid;
+attribute float aU; attribute float aM; attribute float aCls; attribute vec2 aWid; attribute vec2 aLane; attribute vec2 aMed;
+varying vec3 vW; varying float vU; varying float vM; varying float vCls; varying vec2 vWid; varying vec2 vLane; varying vec2 vMed;
 void main(){
   vec4 w = modelMatrix * vec4(position, 1.0);
-  vW = w.xyz; vU = aU; vV = aV; vCls = aCls; vWid = aWid;
+  vW = w.xyz; vU = aU; vM = aM; vCls = aCls; vWid = aWid; vLane = aLane; vMed = aMed;
   gl_Position = projectionMatrix * viewMatrix * w;
 }`;
 // Colour-coded hierarchy (reference hues): arterials magenta-pink, secondaries cyan, tertiaries
-// violet-blue, residential slate, service faint; every class warms to amber/gold in the core.
-// Glow lives on the edge lines and centre mark; the lane interior stays dark so vehicle lights pop.
+// violet, residential teal, service faint; every class warms to amber/gold in the core.
+// Real carriageways: width from OSM lanes, lane dividers at the real count, centre line on two-way
+// roads, and dual carriageways (paired one-way ways) drawn as ONE road with a median island:
+// outer edge lines only on the outside, a crisp pale kerb + dark hatched island in the middle.
+// Glow lives on the outer edge lines; lane interiors stay dark so vehicle lights pop.
 const ROAD_FS = /* glsl */ `
 ${GLSL_COMMON}
 uniform float uReveal;
-varying vec3 vW; varying float vU; varying float vV; varying float vCls; varying vec2 vWid;
+varying vec3 vW; varying float vU; varying float vM; varying float vCls; varying vec2 vWid; varying vec2 vLane; varying vec2 vMed;
 float hline(float x, float c, float wpx, float px){ return 1.0 - smoothstep(wpx * 0.5 * px, (wpx * 0.5 + 1.0) * px, abs(x - c)); }
 void main(){
   float d = length(vW.xz);
   int c = int(vCls + 0.5);
   float hw = vWid.x, ow = vWid.y;
-  float m = abs(vV) * ow;                         // metres from the centre line
-  float px = max(fwidth(m), 1e-4);                // metres per pixel
+  float sm = vM;                                   // signed metres from the carriageway centre line
+  float m = abs(sm);
+  float px = max(fwidth(sm), 1e-4);                // metres per pixel
   float legible = smoothstep(3.0, 12.0, 2.0 * hw / px);
+  float medSide = (vMed.x != 0.0 && sign(sm) == vMed.x) ? 1.0 : 0.0;   // this half faces the median
+  float conn = step(1.5, vLane.y);                  // short connector across another road: no glowing edges
+  float oneway = mod(vLane.y, 2.0);
   vec3 hue; float edgeK, centreK, curbK;
-  if (c == 0)      { hue = vec3(1.0,0.22,0.68); edgeK = 0.65; centreK = 0.18; curbK = 0.025; }
-  else if (c == 1) { hue = vec3(0.2,0.85,1.0);  edgeK = 0.55; centreK = 0.1;  curbK = 0.025; }
-  else if (c == 2) { hue = vec3(0.55,0.45,1.0); edgeK = 0.38; centreK = 0.0;  curbK = 0.03; }
+  if (c == 0)      { hue = vec3(1.0,0.22,0.68); edgeK = 0.65; centreK = 0.2;  curbK = 0.025; }
+  else if (c == 1) { hue = vec3(0.2,0.85,1.0);  edgeK = 0.55; centreK = 0.14; curbK = 0.025; }
+  else if (c == 2) { hue = vec3(0.55,0.45,1.0); edgeK = 0.38; centreK = 0.08; curbK = 0.03; }
   else if (c == 3) { hue = vec3(0.15,0.65,0.85); edgeK = 0.17; centreK = 0.0; curbK = 0.016; }
   else             { hue = vec3(0.2,0.45,0.75); edgeK = 0.07; centreK = 0.0;  curbK = 0.0; }
   float core = 1.0 - smoothstep(280.0, 760.0, d);
   hue = mix(hue, vec3(1.0,0.64,0.2), core * (c <= 2 ? 0.9 : 0.7));
   edgeK *= 1.0 + 0.5 * core;
-  // slow luminance breathing travelling along the arterials (no dashes)
-  if (c <= 1) edgeK *= 0.85 + 0.15 * sin(vU / 160.0 - uTime * 0.5);
+  if (c <= 1) edgeK *= 0.85 + 0.15 * sin(vU / 160.0 - uTime * 0.5);   // slow breathing, no dashes
   float surf = 1.0 - smoothstep(hw - px, hw, m);
-  // dark asphalt; a faint tinted wash so the corridor still reads between the lines
-  vec3 col = hue * edgeK * 0.05 * surf;
-  // crisp edge lines + a soft inner falloff (the "glowing ribbon edge")
+  vec3 col = hue * edgeK * 0.05 * surf;                                // dark tinted asphalt
+  // outer edge: crisp line + soft inner falloff; on the median side a quiet pale kerb instead
   float edge = hline(m, hw - 0.45, 1.3, px);
   float inner = exp(-max(hw - m, 0.0) / max(hw * 0.12, 0.5)) * surf;
-  col += hue * edgeK * (edge * legible + inner * 0.18);
-  // far away the road is sub-pixel: keep it as a coloured line of the same energy
-  col += hue * edgeK * 1.0 * surf * (1.0 - legible);
-  // centre mark: dashed on arterials, hairline on secondaries
-  float dash = c == 0 ? step(0.45, fract(vU / 9.0)) : 1.0;
-  col += hue * centreK * hline(m, 0.0, 1.0, px) * dash * legible;
-  // sidewalk + curb hairline
-  float side = step(hw, m) * (1.0 - smoothstep(ow - px, ow, m));
-  col += vec3(0.55,0.65,0.8) * curbK * (hline(m, ow - 0.6, 1.0, px) * legible + 0.08 * side);
+  col += hue * edgeK * (edge * legible + inner * 0.18) * (1.0 - medSide) * (1.0 - 0.85 * conn);
+  col += vec3(0.62,0.72,0.85) * 0.09 * hline(m, hw + 0.15, 1.1, px) * medSide * legible;
+  // far away: the road collapses to a coloured line of the same energy
+  col += hue * edgeK * surf * (1.0 - legible);
+  // lane markings at the real lane count
+  float lanes = max(vLane.x, 1.0);
+  float dash = step(0.5, fract(vU / 8.0));
+  vec3 laneC = vec3(0.72,0.78,0.9) * 0.07;
+  float marks = 0.0;
+  if (oneway > 0.5) {
+    // one-way: dashed dividers between lanes
+    float lw = 2.0 * hw / lanes;
+    float k = (sm + hw) / lw;                     // lane coordinate 0..lanes
+    float kk = floor(k + 0.5);
+    marks = hline((k - kk) * lw, 0.0, 1.0, px) * step(0.5, kk) * step(kk, lanes - 0.5) * dash;
+  } else {
+    // two-way: solid centre line (double on wide roads) + dashed dividers when lanes > 2
+    float dbl = step(3.5, lanes) + (c <= 1 ? 1.0 : 0.0);
+    float centre = dbl > 0.5 ? max(hline(m, 0.22, 0.9, px), 0.0) : hline(m, 0.0, 1.0, px);
+    col += hue * max(centreK, 0.05) * centre * legible;
+    float nd = floor(lanes * 0.5);
+    if (nd > 1.5) {
+      float lw = hw / nd;
+      float k = m / lw, kk = floor(k + 0.5);
+      marks = hline((k - kk) * lw, 0.0, 1.0, px) * step(0.5, kk) * step(kk, nd - 0.5) * dash;
+    }
+  }
+  col += laneC * marks * surf * legible;
+  // outside: sidewalk band + curb hairline; median side: dark island with a hatched, planted look
+  float outside = step(hw, m);
+  float walk = outside * (1.0 - medSide) * (1.0 - smoothstep(ow - px, ow, m));
+  col += vec3(0.55,0.65,0.8) * curbK * (hline(m, ow - 0.6, 1.0, px) * legible + 0.08 * walk);
+  float island = outside * medSide * (1.0 - smoothstep(vMed.y - px, vMed.y, m));
+  float hatch = step(0.82, fract((vU + m * 1.0) / 4.0));
+  float plant = smoothstep(0.45, 0.75, vnoise(vec2(vU * 0.25, m * 0.5)));
+  col += island * (vec3(0.004, 0.009, 0.007) + vec3(0.3,0.55,0.5) * hatch * 0.025 * legible + vec3(0.1,0.6,0.3) * plant * 0.03 * legible);
   // wet-asphalt sheen near the spire
-  col += vec3(0.25,0.55,1.0) * 0.02 * exp(-d / 320.0) * surf * smoothstep(0.35, 0.8, vnoise(vec2(vU * 0.05, vV * 2.0)));
+  col += vec3(0.25,0.55,1.0) * 0.02 * exp(-d / 320.0) * surf * smoothstep(0.35, 0.8, vnoise(vec2(vU * 0.05, sm * 0.3)));
   // radar scan wave
   vec2 sw = scanWave(d);
   col += vec3(0.4,0.95,1.0) * (sw.x * 1.2 + sw.y * 0.05) * surf;
@@ -431,17 +463,108 @@ const maxBlend = () => ({
   blending: THREE.CustomBlending, blendEquation: THREE.MaxEquation, blendEquationAlpha: THREE.MaxEquation,
 });
 
+const LANE_W = 3.2, SHOULDER = 1.0;
+/** carriageway width (m): from OSM lanes when tagged, else by class */
+export const roadWidth = (r) => (r.l ? r.l * LANE_W + SHOULDER : (ROAD_W[r.t] ?? 3));
+
+// Pair one-way segments with an antiparallel one-way twin of the same name 5-40 m away
+// (dual carriageways). Returns per-road arrays of { side, half } per segment, or null.
+function findMedians(city) {
+  const CELL = 50, grid = new Map();
+  const segs = [];
+  city.roads.forEach((r, ri) => {
+    if (!r.o || !r.n || (ROAD_CLS[r.t] ?? 4) > 3) return;
+    const p = r.p;
+    for (let i = 0; i + 3 < p.length; i += 2) {
+      const ax = p[i], az = p[i + 1], bx = p[i + 2], bz = p[i + 3];
+      const l = Math.hypot(bx - ax, bz - az);
+      if (l < 0.5) continue;
+      const s = { ri, i: i / 2, ax, az, bx, bz, dx: (bx - ax) / l * r.o, dz: (bz - az) / l * r.o, n: r.n };
+      segs.push(s);
+      const minX = Math.floor(Math.min(ax, bx) / CELL), maxX = Math.floor(Math.max(ax, bx) / CELL);
+      const minZ = Math.floor(Math.min(az, bz) / CELL), maxZ = Math.floor(Math.max(az, bz) / CELL);
+      for (let gx = minX; gx <= maxX; gx++) for (let gz = minZ; gz <= maxZ; gz++) {
+        const k = gx + ',' + gz;
+        if (!grid.has(k)) grid.set(k, []);
+        grid.get(k).push(s);
+      }
+    }
+  });
+  const out = new Map(); // ri -> array per segment index
+  for (const s of segs) {
+    const mx = (s.ax + s.bx) / 2, mz = (s.az + s.bz) / 2;
+    let best = null, bd = 40;
+    const gx = Math.floor(mx / CELL), gz = Math.floor(mz / CELL);
+    for (let ox = -1; ox <= 1; ox++) for (let oz = -1; oz <= 1; oz++) {
+      for (const t of grid.get(gx + ox + ',' + (gz + oz)) || []) {
+        if (t.ri === s.ri || t.n !== s.n || s.dx * t.dx + s.dz * t.dz > -0.8) continue;
+        // distance from midpoint to segment t
+        const vx = t.bx - t.ax, vz = t.bz - t.az, l2 = vx * vx + vz * vz;
+        const k = Math.max(0, Math.min(1, ((mx - t.ax) * vx + (mz - t.az) * vz) / l2));
+        const px = t.ax + vx * k, pz = t.az + vz * k;
+        const dd = Math.hypot(px - mx, pz - mz);
+        if (dd > 5 && dd < bd) { bd = dd; best = [px, pz]; }
+      }
+    }
+    if (!best) continue;
+    // which side of the drawn direction the twin lies on (+1 = ribbon's +M side = left normal)
+    const tx = s.bx - s.ax, tz = s.bz - s.az;
+    const side = Math.sign(-tz * (best[0] - mx) + tx * (best[1] - mz)) || 1;
+    if (!out.has(s.ri)) out.set(s.ri, []);
+    out.get(s.ri)[s.i] = { side, half: bd / 2 };
+  }
+  return out;
+}
+
+// Short ways that are not a straight continuation of any neighbour at either end (median U-turn
+// openings, turn connectors) would otherwise draw bright edge lines straight across a road.
+function findConnectors(city) {
+  const ends = new Map();
+  const key = (x, z) => x + ',' + z;
+  const len = (p) => { let L = 0; for (let i = 0; i + 3 < p.length; i += 2) L += Math.hypot(p[i + 2] - p[i], p[i + 3] - p[i + 1]); return L; };
+  city.roads.forEach((r, ri) => {
+    const p = r.p, n = p.length;
+    for (const [x, z, ox, oz] of [[p[0], p[1], p[2], p[3]], [p[n - 2], p[n - 1], p[n - 4], p[n - 3]]]) {
+      const k = key(x, z);
+      if (!ends.has(k)) ends.set(k, []);
+      ends.get(k).push([ri, ox - x, oz - z]); // direction leaving this endpoint
+    }
+  });
+  const conn = new Set();
+  city.roads.forEach((r, ri) => {
+    if ((ROAD_CLS[r.t] ?? 4) > 2 || r.p.length < 4 || len(r.p) > 40) return;
+    const p = r.p, n = p.length;
+    const dirs = [[p[0], p[1], p[2] - p[0], p[3] - p[1]], [p[n - 2], p[n - 1], p[n - 4] - p[n - 2], p[n - 3] - p[n - 1]]];
+    let continues = false;
+    for (const [x, z, dx, dz] of dirs) {
+      const dl = Math.hypot(dx, dz) || 1;
+      for (const [oi, ex, ez] of ends.get(key(x, z)) || []) {
+        if (oi === ri) continue;
+        const el = Math.hypot(ex, ez) || 1;
+        if ((dx * ex + dz * ez) / (dl * el) < -0.82) continues = true; // neighbour leaves straight on
+      }
+    }
+    if (!continues) conn.add(ri);
+  });
+  return conn;
+}
+
 function buildRoads(city, U) {
-  const pos = [], aU = [], aV = [], aCls = [], aWid = [], idx = [];
+  const pos = [], aU = [], aM = [], aCls = [], aWid = [], aLane = [], aMed = [], idx = [];
+  const connectors = findConnectors(city);
   let vi = 0;
   const roads = [];
-  for (const r of city.roads) {
-    const w = ROAD_W[r.t] ?? 3;
+  const medians = findMedians(city);
+  let paired = 0;
+  city.roads.forEach((r, ri) => {
+    const w = roadWidth(r);
     const cls = ROAD_CLS[r.t] ?? 4;
     const hw = w / 2, ow = cls <= 3 ? hw + 3 : hw; // sidewalk band outside the carriageway
+    const lanes = r.l ?? (r.o ? Math.max(1, Math.round(w / LANE_W)) : Math.max(2, Math.round(w / LANE_W)));
     const y = 0.25 + (4 - cls) * 0.06;
     const pts = toPts(r.p);
-    roads.push({ cls, pts, name: r.n });
+    const med = medians.get(ri);
+    roads.push({ cls, pts, name: r.n, o: r.o ?? 0, l: r.l ?? 0, w });
     let u = 0;
     for (let i = 0; i < pts.length - 1; i++) {
       const [x0, z0] = pts[i], [x1, z1] = pts[i + 1];
@@ -450,28 +573,39 @@ function buildRoads(city, U) {
       if (len < 0.01) continue;
       if (Math.hypot(x0, z0) > RADIUS && Math.hypot(x1, z1) > RADIUS) { u += len; continue; }
       const tx = dx / len, tz = dz / len;
-      const nx = -tz * ow, nz = tx * ow;
+      const mi = med && med[i];
+      if (mi) paired++;
+      // asymmetric extents: the median side reaches the middle of the island, the other the sidewalk
+      const extP = mi && mi.side > 0 ? Math.max(mi.half, hw) : ow;
+      const extN = mi && mi.side < 0 ? Math.max(mi.half, hw) : ow;
       const ex = tx * hw * 0.6, ez = tz * hw * 0.6; // extend to cover joints
       const ax = x0 - ex, az = z0 - ez, bx = x1 + ex, bz = z1 + ez;
-      pos.push(ax + nx, y, az + nz, ax - nx, y, az - nz, bx + nx, y, bz + nz, bx - nx, y, bz - nz);
+      const nx = -tz, nz = tx;
+      pos.push(ax + nx * extP, y, az + nz * extP, ax - nx * extN, y, az - nz * extN, bx + nx * extP, y, bz + nz * extP, bx - nx * extN, y, bz - nz * extN);
       aU.push(u, u, u + len, u + len);
-      aV.push(1, -1, 1, -1);
-      aCls.push(cls, cls, cls, cls);
-      for (let k = 0; k < 4; k++) aWid.push(hw, ow);
+      aM.push(extP, -extN, extP, -extN);
+      for (let k = 0; k < 4; k++) {
+        aCls.push(cls); aWid.push(hw, ow); aLane.push(lanes, (r.o ? 1 : 0) + (connectors.has(ri) ? 2 : 0));
+        aMed.push(mi ? mi.side : 0, mi ? Math.max(mi.half, hw) : 0);
+      }
       idx.push(vi, vi + 1, vi + 2, vi + 1, vi + 3, vi + 2);
       vi += 4;
       u += len;
     }
-  }
+  });
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   g.setAttribute('aU', new THREE.Float32BufferAttribute(aU, 1));
-  g.setAttribute('aV', new THREE.Float32BufferAttribute(aV, 1));
+  g.setAttribute('aM', new THREE.Float32BufferAttribute(aM, 1));
   g.setAttribute('aCls', new THREE.Float32BufferAttribute(aCls, 1));
   g.setAttribute('aWid', new THREE.Float32BufferAttribute(aWid, 2));
+  g.setAttribute('aLane', new THREE.Float32BufferAttribute(aLane, 2));
+  g.setAttribute('aMed', new THREE.Float32BufferAttribute(aMed, 2));
   g.setIndex(idx);
   const mesh = new THREE.Mesh(g, new THREE.ShaderMaterial({ uniforms: U, vertexShader: ROAD_VS, fragmentShader: ROAD_FS, ...maxBlend() }));
   mesh.renderOrder = 2;
+  mesh.userData.pairedSegments = paired;
+  mesh.userData.connectors = connectors.size;
   return { mesh, roads };
 }
 
@@ -489,9 +623,9 @@ function buildCrosswalks(city, U) {
     if (Math.hypot(s.x, s.z) > RADIUS * 0.95) continue;
     const here = nodes.get(s.x + ',' + s.z);
     if (!here) continue;
-    const hwMax = Math.max(...here.map(([r]) => (ROAD_W[r.t] ?? 3) / 2));
+    const hwMax = Math.max(...here.map(([r]) => roadWidth(r) / 2));
     for (const [r, pts, i] of here) {
-      const hw = (ROAD_W[r.t] ?? 3) / 2;
+      const hw = roadWidth(r) / 2;
       for (const j of [i - 1, i + 1]) {
         if (j < 0 || j >= pts.length) continue;
         let tx = pts[j][0] - s.x, tz = pts[j][1] - s.z;

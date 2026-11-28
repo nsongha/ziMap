@@ -81,7 +81,7 @@ export const TICKER = [
 ];
 
 export const BOOT_LINES = [
-  'ORBITAL OS v9.4.1 (build 2125.11.28-saigon)',
+  'ZIMAP OS v9.4.1 (build 2125.11.28-saigon)',
   'Initialising quantum navigation core ............ OK',
   'Linking orbital constellation ORBITAL-7/9 ....... OK',
   'Streaming OpenStreetMap tile matrix .............. OK',
