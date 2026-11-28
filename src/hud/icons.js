@@ -35,6 +35,14 @@ const P = {
   chevL: '<path d="M15 5l-7 7 7 7"/>',
   logo: '<circle cx="12" cy="12" r="9.5" stroke-dasharray="3 2"/><path d="M12 4.5l3.2 10.8L12 13l-3.2 2.3z" fill="currentColor"/><ellipse cx="12" cy="12" rx="11" ry="4" transform="rotate(-30 12 12)" opacity=".6"/>',
   sat: '<rect x="10" y="10" width="4" height="4" transform="rotate(45 12 12)"/><path d="M4 4l4 4M16 16l4 4"/><rect x="2" y="5" width="6" height="3" transform="rotate(45 5 6.5)"/><rect x="16" y="16" width="6" height="3" transform="rotate(45 19 17.5)"/>',
+  rain: '<path d="M7 15h10a4 4 0 0 0 .6-8A6 6 0 0 0 6.2 8 3.5 3.5 0 0 0 7 15z"/><path d="M8 18l-1 3M12 18l-1 3M16 18l-1 3"/>',
+  bearing: '<path d="M12 3l6.5 17L12 16l-6.5 4z" fill="currentColor" stroke="none"/>',
+  turnR: '<path d="M7 21v-7a5 5 0 0 1 5-5h7"/><path d="M15 5l4 4-4 4"/>',
+  turnL: '<path d="M17 21v-7a5 5 0 0 0-5-5H5"/><path d="M9 5L5 9l4 4"/>',
+  straight: '<path d="M12 21V4"/><path d="M7 9l5-5 5 5"/>',
+  flag: '<path d="M5 21V4"/><path d="M5 4h12l-2.5 4L17 12H5"/>',
+  cam: '<rect x="3" y="7" width="13" height="10" rx="1.5"/><path d="M16 11l5-3v8l-5-3"/>',
+  thermo: '<path d="M10 14V5a2 2 0 0 1 4 0v9a4 4 0 1 1-4 0z"/><path d="M12 9v7"/>',
   warn: '<path d="M12 3l10 18H2z"/><path d="M12 10v5M12 18v.5"/>',
 };
 export const ic = (name, cls = '') =>

@@ -9,7 +9,8 @@ npm run dev        # http://localhost:5199
 ```
 
 - `npm run fetch-osm` re-downloads OSM data (Overpass) into `public/city.json`. The baked file is already in the repo, so the demo runs offline.
-- Controls: drag to rotate, scroll to zoom, **C** chase cam (follows the car), **H** home view, click a place in *Nearby Places* or search for it to fly there.
+- Controls: drag to rotate, scroll to zoom, **C** chase cam (follows the car), **H** home view, **/** search. Click a place in *Nearby Places*, a POI tag in the 3D view, or search for it to fly there and lock on.
+- `?cam=chase` in the URL starts in chase mode once boot finishes.
 
 ## Structure
 - `src/city.js`: buildings, glowing edges, roads with long-exposure car trails, river, radar ground (custom shaders)

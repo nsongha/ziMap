@@ -37,13 +37,14 @@ export function buildSky(U) {
       void main(){
         vec3 d = normalize(vP);
         float y = max(d.y, 0.0);
-        vec3 col = mix(vec3(0.02,0.05,0.12), vec3(0.002,0.004,0.012), pow(max(y, 1e-4), 0.45));
-        col += vec3(0.25,0.08,0.35) * exp(-y * 14.0) * 0.25;   // magenta smog at the horizon
-        col += vec3(0.05,0.25,0.5) * exp(-y * 30.0) * 0.35;
+        // near-black sky: only a hint of deep blue + magenta smog hugging the horizon
+        vec3 col = mix(vec3(0.0022,0.0038,0.0085), vec3(0.0005,0.0008,0.002), pow(max(y, 1e-4), 0.45));
+        col += vec3(0.25,0.08,0.35) * exp(-y * 18.0) * 0.022;
+        col += vec3(0.05,0.25,0.5) * exp(-y * 45.0) * 0.018;
         // stars
         vec2 sp = vec2(atan(d.z, d.x) * 300.0, y * 300.0);
         float s = step(0.9975, h(floor(sp)));
-        col += vec3(0.7,0.85,1.0) * s * smoothstep(0.1, 0.4, y) * (0.5 + 0.5 * sin(uTime * 2.0 + h(floor(sp)) * 50.0));
+        col += vec3(0.7,0.85,1.0) * s * smoothstep(0.1, 0.4, y) * (0.5 + 0.5 * sin(uTime * 2.0 + h(floor(sp)) * 50.0)) * 0.35;
         gl_FragColor = vec4(col, 1.0);
       }`,
   });
@@ -59,13 +60,22 @@ varying vec3 vW; varying vec3 vN; varying vec2 vUv;
 void main(){
   vec3 V = normalize(cameraPosition - vW);
   float fres = pow(max(1.0 - abs(dot(normalize(vN), V)), 0.0), 2.0);
-  vec3 col = vec3(0.01,0.03,0.07) + vec3(0.1,0.4,0.9) * fres * 0.8;
-  float stripes = step(0.92, fract(vUv.x * 24.0));
-  col += vec3(0.3,0.8,1.0) * stripes * 0.35;
-  float rise = fract(vW.y / 120.0 - uTime * 0.35);
-  col += vec3(0.4,0.9,1.0) * pow(max(rise, 0.0), 18.0) * 2.2;
+  float hy = clamp(vW.y / 980.0, 0.0, 1.0);
+  vec3 col = vec3(0.003,0.008,0.018) + vec3(0.08,0.3,0.75) * fres * 0.35;
+  // vertical ribs, brighter toward the crown
+  float rib = step(0.93, fract(vUv.x * 24.0));
+  col += vec3(0.3,0.8,1.0) * rib * (0.06 + 0.5 * hy * hy);
+  // light bands climbing the shaft (hot)
+  float rise = fract(vW.y / 140.0 - uTime * 0.3);
+  float band = pow(max(rise, 0.0), 26.0);
+  col += vec3(0.45,0.9,1.5) * band * (1.4 + 1.6 * hy);
+  col += vec3(0.6,1.0,1.6) * rib * band * 3.0;
+  // one slow full-height surge every ~8 s
+  float surge = fract(uTime * 0.125) * 1100.0;
+  col += vec3(0.6,1.0,1.6) * exp(-abs(vW.y - surge) / 5.0) * 2.4;
+  // sparse warm office floors
   float floors = step(0.85, fract(vW.y / 6.0));
-  col += vec3(1.0,0.75,0.4) * floors * step(0.55, h21(floor(vec2(vUv.x * 48.0, vW.y / 6.0)))) * 0.35;
+  col += vec3(1.0,0.62,0.28) * floors * step(0.6, h21(floor(vec2(vUv.x * 48.0, vW.y / 6.0)))) * 0.22;
   gl_FragColor = vec4(applyFog(col, vW), 1.0);
 }`;
 const BASIC_VS = /* glsl */ `
@@ -75,7 +85,8 @@ void main(){ vec4 w = modelMatrix * vec4(position,1.0); vW = w.xyz; vN = normali
 export function buildSpire(U) {
   const group = new THREE.Group();
   const mat = new THREE.ShaderMaterial({ uniforms: U, vertexShader: BASIC_VS, fragmentShader: SPIRE_FS });
-  const edgeMat = new THREE.LineBasicMaterial({ color: new THREE.Color(0.4, 0.9, 1.4), ...additive() });
+  const edgeMat = new THREE.LineBasicMaterial({ color: new THREE.Color(0.32, 0.8, 1.25), ...additive() });
+  const finMat = new THREE.LineBasicMaterial({ color: new THREE.Color(0.05, 0.14, 0.28), ...additive() });
   const sections = [
     [0, 210, 62, 46, 8], [210, 400, 42, 30, 8], [400, 560, 27, 17, 8], [560, 690, 13, 6, 6], [690, 980, 4.5, 0.2, 4],
   ];
@@ -90,8 +101,27 @@ export function buildSpire(U) {
     const g = new THREE.BoxGeometry(4, 340, 26);
     g.translate(58, 170, 0);
     g.rotateY((i * Math.PI) / 2 + Math.PI / 4);
-    group.add(new THREE.LineSegments(new THREE.EdgesGeometry(g), edgeMat));
+    group.add(new THREE.LineSegments(new THREE.EdgesGeometry(g), finMat));
   }
+  // glowing collars at every section joint (amber) - one merged LineSegments
+  {
+    const cp = [];
+    const collar = (y, r, n = 64) => {
+      for (let i = 0; i < n; i++) {
+        const a0 = (i / n) * Math.PI * 2, a1 = ((i + 1) / n) * Math.PI * 2;
+        cp.push(Math.cos(a0) * r, y, Math.sin(a0) * r, Math.cos(a1) * r, y, Math.sin(a1) * r);
+      }
+    };
+    for (const [y0, , r0] of sections.slice(1)) { collar(y0 + 1, r0 + 3); collar(y0 - 6, r0 + 6, 48); }
+    collar(4, 66);
+    const cg = new THREE.BufferGeometry();
+    cg.setAttribute('position', new THREE.Float32BufferAttribute(cp, 3));
+    group.add(new THREE.LineSegments(cg, new THREE.LineBasicMaterial({ color: new THREE.Color(1.5, 0.75, 0.28), ...additive() })));
+  }
+  // red aviation beacon on the needle tip
+  const beacon = glowSprite(new THREE.Color(3.0, 0.15, 0.08), 40);
+  beacon.position.y = 975;
+  group.add(beacon);
 
   // rotating halo rings
   const ringMat = (color) => new THREE.ShaderMaterial({
@@ -129,8 +159,8 @@ export function buildSpire(U) {
         gl_FragColor = vec4(vec3(0.3,0.75,1.4) * a * pulse * uK, 1.0);
       }`,
   });
-  const beam = new THREE.Mesh(new THREE.CylinderGeometry(6, 9, 5200, 20, 1, true), beamMat(0.9));
-  const beam2 = new THREE.Mesh(new THREE.CylinderGeometry(30, 60, 5200, 20, 1, true), beamMat(0.12));
+  const beam = new THREE.Mesh(new THREE.CylinderGeometry(6, 9, 5200, 20, 1, true), beamMat(1.25));
+  const beam2 = new THREE.Mesh(new THREE.CylinderGeometry(30, 60, 5200, 20, 1, true), beamMat(0.05));
   beam.position.y = beam2.position.y = 980 + 2600;
   group.add(beam, beam2);
   const crown = glowSprite(new THREE.Color(0.6, 0.9, 1.5), 240);
@@ -149,13 +179,13 @@ export function buildSpire(U) {
         vec3 col = vec3(0.0);
         for (int i = 0; i < 3; i++) {
           float p = fract(uTime * 0.22 + float(i) / 3.0);
-          col += vec3(0.25,0.8,1.2) * exp(-abs(r - p * 480.0) / 5.0) * (1.0 - p) * 1.4;
+          col += vec3(0.25,0.8,1.2) * exp(-abs(r - p * 480.0) / 4.0) * (1.0 - p) * (1.0 - p) * 1.1;
         }
         float c1 = exp(-abs(r - 95.0) / 1.5) * step(0.4, fract(a * 20.0 / 6.2831853 + uTime * 0.2));
         float c2 = exp(-abs(r - 135.0) / 1.2) * step(0.6, fract(a * 48.0 / 6.2831853 - uTime * 0.1));
         float c3 = exp(-abs(r - 180.0) / 3.0) * 0.5;
         col += vec3(1.0,0.6,0.25) * c1 * 1.3 + vec3(0.3,0.85,1.2) * (c2 + c3);
-        col += vec3(0.1,0.4,0.9) * exp(-r / 70.0) * 0.6;
+        col += vec3(0.1,0.4,0.9) * exp(-r / 70.0) * 0.22;
         col *= smoothstep(500.0, 380.0, r);
         gl_FragColor = vec4(col, 1.0);
       }`,
@@ -169,6 +199,9 @@ export function buildSpire(U) {
     update(t) {
       rings.forEach((r, i) => { r.rotation.y = t * (i % 2 ? -0.25 : 0.18) * (1 + i * 0.2); });
       crown.scale.setScalar(220 + Math.sin(t * 4) * 30);
+      const bk = Math.pow(Math.max(Math.sin(t * 2.4), 0), 8);
+      beacon.material.opacity = 0.05 + bk;
+      beacon.scale.setScalar(25 + bk * 30);
     },
   };
 }
@@ -224,20 +257,62 @@ function nearestNode(nodes, x, z, filter) {
   return best;
 }
 
+// Route fog: fades with distance like everything else, but only half as much (it must read from orbit).
 const ROUTE_FS = /* glsl */ `
 ${GLSL_COMMON}
 uniform float uLen; uniform float uProgress;
 varying vec3 vW; varying vec2 vUv;
 void main(){
   float u = vUv.x * uLen; float v = vUv.y * 2.0 - 1.0; float av = abs(v);
-  float chev = fract((u - av * 9.0) / 34.0 - uTime * 1.6);
-  float c = smoothstep(0.0, 0.08, chev) * (1.0 - smoothstep(0.22, 0.32, chev));
-  float rim = smoothstep(0.75, 0.95, av);
+  // forward-pointing chevrons: the tip (centre line) leads in the direction of travel
+  float chev = fract((u + av * 14.0) / 42.0 - uTime * 1.4);
+  float c = smoothstep(0.0, 0.04, chev) * (1.0 - smoothstep(0.17, 0.23, chev)) * (1.0 - smoothstep(0.72, 0.86, av));
+  float rim = smoothstep(0.8, 0.96, av) * (1.0 - smoothstep(0.97, 1.0, av));
   float core = exp(-v * v * 2.5);
-  vec3 col = vec3(0.15,0.55,1.2) * (core * 0.7 + rim * 1.4) + vec3(0.6,0.95,1.5) * c * 1.4;
-  float done = step(vUv.x, uProgress);
-  col *= mix(1.0, 0.35, done);
-  gl_FragColor = vec4(addFog(col, vW), 1.0);
+  float ahead = step(uProgress, vUv.x);
+  float near = exp(-max(vUv.x - uProgress, 0.0) * uLen / 450.0); // hottest right in front of the car
+  vec3 col = vec3(0.15,0.6,1.5) * (core * 0.3 + rim * 1.1) + vec3(0.7,1.1,1.8) * c * (1.4 + near * 1.6);
+  col *= mix(0.35, 1.0, ahead);
+  // chase-cam speed streaks: faint dashes racing back along the lane edges around the car
+  float aroundCar = exp(-abs(vUv.x - uProgress) * uLen / 220.0);
+  float dash = step(0.7, fract(u / 11.0 + uTime * 5.0)) * smoothstep(0.55, 0.9, av);
+  col += vec3(0.35,0.85,1.6) * dash * aroundCar * 0.35;
+  gl_FragColor = vec4(hdrByDist(col, vW, 0.35) * (1.0 - 0.5 * fogF(vW)), 1.0);
+}`;
+// Camera-facing core line with a minimum on-screen width, so the route survives distance.
+const ROUTE_LINE_VS = /* glsl */ `
+uniform float uHalfW; uniform float uMinPx;
+attribute vec3 aT; attribute float aSide;
+varying vec3 vW; varying vec2 vUv;
+void main(){
+  vec4 w = modelMatrix * vec4(position, 1.0);
+  vec3 toCam = cameraPosition - w.xyz;
+  float dist = length(toCam);
+  vec3 side = cross(aT, toCam);
+  float sl = length(side);
+  side = sl > 1e-4 ? side / sl : vec3(-aT.z, 0.0, aT.x);
+  float hw = max(uHalfW, dist * 0.00043 * uMinPx);   // ~0.00085 m/px per metre of distance at fov 42 / 900 px
+  w.xyz += side * aSide * hw;
+  vW = w.xyz; vUv = uv;
+  gl_Position = projectionMatrix * viewMatrix * w;
+}`;
+const ROUTE_LINE_FS = /* glsl */ `
+${GLSL_COMMON}
+uniform float uLen; uniform float uProgress; uniform float uGhost;
+varying vec3 vW; varying vec2 vUv;
+void main(){
+  float u = vUv.x * uLen; float v = vUv.y * 2.0 - 1.0;
+  float prof = exp(-v * v * 3.0);
+  float ahead = step(uProgress, vUv.x);
+  float behind = max(uProgress - vUv.x, 0.0) * uLen;
+  float flow = 0.75 + 0.25 * sin(u / 26.0 - uTime * 7.0);
+  vec3 col = vec3(0.35,0.95,1.9) * mix(0.35, 1.0, ahead) * flow * 2.2;
+  // short light trail right behind the car
+  col += vec3(0.8,1.2,2.0) * (1.0 - ahead) * exp(-behind / 70.0) * 2.5;
+  // x-ray ghost pass (drawn through buildings): dim, dashed, never blooms
+  if (uGhost > 0.5) col = min(col * 0.2, vec3(0.8)) * (0.45 + 0.55 * step(0.45, fract(u / 22.0 - uTime * 1.5)));
+  // hot from orbit distance, calmer up close (chase cam) so it doesn't flood the bloom
+  gl_FragColor = vec4(hdrByDist(col * prof, vW, 0.3) * (1.0 - 0.5 * fogF(vW)), 1.0);
 }`;
 const CURTAIN_FS = /* glsl */ `
 ${GLSL_COMMON}
@@ -247,7 +322,7 @@ void main(){
   float a = pow(max(1.0 - vUv.y, 0.0), 2.5);
   float lines = step(0.8, fract(vUv.y * 8.0 - uTime * 0.8)) * 0.6 + 0.4;
   float flow = 0.6 + 0.4 * sin(vUv.x * uLen / 40.0 - uTime * 4.0);
-  gl_FragColor = vec4(addFog(vec3(0.15,0.55,1.2) * a * lines * flow * 0.45, vW), 1.0);
+  gl_FragColor = vec4(addFog(hdrByDist(vec3(0.15,0.55,1.2) * a * lines * flow * 0.2, vW, 0.3), vW), 1.0);
 }`;
 
 function ribbonAlong(points, width, y, lift = 0) {
@@ -264,6 +339,28 @@ function ribbonAlong(points, width, y, lift = 0) {
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex(idx);
+  return g;
+}
+
+function lineRibbon(points, y) {
+  // centre-line vertices; the vertex shader extrudes them toward the camera (see ROUTE_LINE_VS)
+  const pos = [], tan = [], side = [], uv = [], idx = [];
+  for (let i = 0; i < points.length; i++) {
+    const p = points[i], q = points[Math.min(i + 1, points.length - 1)], o = points[Math.max(i - 1, 0)];
+    const tx = q.x - o.x, tz = q.z - o.z, l = Math.hypot(tx, tz) || 1;
+    const u = i / (points.length - 1);
+    pos.push(p.x, y, p.z, p.x, y, p.z);
+    tan.push(tx / l, 0, tz / l, tx / l, 0, tz / l);
+    side.push(1, -1);
+    uv.push(u, 1, u, 0);
+    if (i < points.length - 1) { const k = i * 2; idx.push(k, k + 1, k + 2, k + 1, k + 3, k + 2); }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('aT', new THREE.Float32BufferAttribute(tan, 3));
+  g.setAttribute('aSide', new THREE.Float32BufferAttribute(side, 1));
   g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
   g.setIndex(idx);
   return g;
@@ -302,12 +399,24 @@ export function buildRoute(roads, U) {
   const route = new THREE.Mesh(ribbonAlong(pts, 16, 3.5), new THREE.ShaderMaterial({
     uniforms: RU, vertexShader: BASIC_VS, fragmentShader: ROUTE_FS, ...additive({ side: THREE.DoubleSide }),
   }));
-  const glow = new THREE.Mesh(ribbonAlong(pts, 70, 3.0), new THREE.MeshBasicMaterial({ color: new THREE.Color(0.02, 0.08, 0.22), ...additive({ side: THREE.DoubleSide }) }));
+  const glow = new THREE.Mesh(ribbonAlong(pts, 70, 3.0), new THREE.MeshBasicMaterial({ color: new THREE.Color(0.005, 0.022, 0.065), ...additive({ side: THREE.DoubleSide }) }));
   const curtain = new THREE.Mesh(curtainAlong(pts, 38), new THREE.ShaderMaterial({
     uniforms: RU, vertexShader: BASIC_VS, fragmentShader: CURTAIN_FS, ...additive({ side: THREE.DoubleSide }),
   }));
+  // crisp HDR core line + an x-ray ghost of it that shows through buildings
+  const lineG = lineRibbon(pts, 6);
+  const line = new THREE.Mesh(lineG, new THREE.ShaderMaterial({
+    uniforms: { ...RU, uHalfW: { value: 1.8 }, uMinPx: { value: 4.0 }, uGhost: { value: 0 } },
+    vertexShader: ROUTE_LINE_VS, fragmentShader: ROUTE_LINE_FS, ...additive({ side: THREE.DoubleSide }),
+  }));
+  const ghost = new THREE.Mesh(lineG, new THREE.ShaderMaterial({
+    uniforms: { ...RU, uHalfW: { value: 1.6 }, uMinPx: { value: 3.0 }, uGhost: { value: 1 } },
+    vertexShader: ROUTE_LINE_VS, fragmentShader: ROUTE_LINE_FS, ...additive({ side: THREE.DoubleSide, depthTest: false }),
+  }));
+  line.frustumCulled = ghost.frustumCulled = false;
   route.renderOrder = glow.renderOrder = curtain.renderOrder = 5;
-  group.add(glow, route, curtain);
+  line.renderOrder = 6; ghost.renderOrder = 7;
+  group.add(glow, route, curtain, line, ghost);
 
   // the vehicle: a big chevron + glow + pulse ring
   const shape = new THREE.Shape();
@@ -315,16 +424,39 @@ export function buildRoute(roads, U) {
   const chevG = new THREE.ShapeGeometry(shape);
   chevG.rotateX(-Math.PI / 2);
   const vehicle = new THREE.Group();
-  const chev = new THREE.Mesh(chevG, new THREE.MeshBasicMaterial({ color: new THREE.Color(0.5, 1.2, 2.2), ...additive({ side: THREE.DoubleSide }) }));
+  const chev = new THREE.Mesh(chevG, new THREE.MeshBasicMaterial({ color: new THREE.Color(0.35, 0.9, 1.7), ...additive({ side: THREE.DoubleSide }) }));
   chev.rotation.y = Math.PI;
   chev.position.y = 8;
   const chevEdge = new THREE.LineSegments(new THREE.EdgesGeometry(chevG), new THREE.LineBasicMaterial({ color: new THREE.Color(1.5, 2, 2.5), ...additive() }));
   chevEdge.rotation.y = Math.PI; chevEdge.position.y = 8.5;
-  const vglow = glowSprite(new THREE.Color(0.4, 0.8, 1.6), 55);
+  const vglow = glowSprite(new THREE.Color(0.22, 0.5, 1.0), 30);
   vglow.position.y = 10;
   const pulse = new THREE.Mesh(new THREE.RingGeometry(20, 23, 64).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: new THREE.Color(0.4, 0.9, 1.6), ...additive({ side: THREE.DoubleSide }) }));
   pulse.position.y = 4;
-  vehicle.add(chev, chevEdge, vglow, pulse);
+  // locator pillar: a thin light column above the car that clears the rooftops from orbit
+  const pillarG = new THREE.CylinderGeometry(2.4, 2.4, 230, 10, 1, true);
+  pillarG.translate(0, 115, 0);
+  const pillar = new THREE.Mesh(pillarG, new THREE.ShaderMaterial({
+    uniforms: U, ...additive({ side: THREE.DoubleSide }),
+    vertexShader: `varying vec2 vUv; varying vec3 vW; void main(){ vUv = uv; vec4 w = modelMatrix * vec4(position,1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
+    fragmentShader: /* glsl */ `${GLSL_COMMON} varying vec2 vUv; varying vec3 vW;
+      void main(){
+        float a = pow(max(1.0 - vUv.y, 0.0), 1.6);
+        float tick = 0.7 + 0.3 * step(0.5, fract(vUv.y * 9.0 - uTime * 2.0));
+        // locator for orbit only: gone within ~400 m of the camera, capped below bloom until ~800 m
+        float dist = length(cameraPosition - vW);
+        float k = smoothstep(400.0, 1300.0, dist) * 2.2;
+        vec3 col = vec3(0.4,0.95,1.8) * a * tick * k;
+        col *= min(1.0, mix(0.9, 8.0, smoothstep(500.0, 1100.0, dist)) / max(max(col.b, col.g), 1e-4));
+        gl_FragColor = vec4(col * (1.0 - 0.5 * fogF(vW)), 1.0);
+      }`,
+  }));
+  // head marker that stays visible through buildings (dim, no bloom)
+  const ghostHead = glowSprite(new THREE.Color(0.25, 0.6, 1.1), 26);
+  ghostHead.material.depthTest = false;
+  ghostHead.renderOrder = 8;
+  ghostHead.position.y = 12;
+  vehicle.add(chev, chevEdge, vglow, pulse, pillar, ghostHead);
   group.add(vehicle);
 
   // destination marker at spire foot
@@ -347,6 +479,7 @@ export function buildRoute(roads, U) {
       vehicle.position.copy(tmp);
       vehicle.rotation.y = Math.atan2(tan.x, tan.z);
       state.pos.copy(tmp); state.dir.copy(tan);
+      ghostHead.material.opacity = 0.55 + 0.25 * Math.sin(t * 6);
       const k = (t * 1.2) % 1;
       pulse.scale.setScalar(1 + k * 2.5);
       pulse.material.opacity = 1 - k;
@@ -363,15 +496,10 @@ export function buildArcs(towers, U) {
   const ends = [...top.map((t) => new THREE.Vector3(t.x, t.h, t.z))];
   const spireTop = new THREE.Vector3(0, 560, 0);
   const pairs = [];
-  for (let i = 0; i < Math.min(18, ends.length); i++) pairs.push([ends[i], spireTop]);
-  for (let i = 0; i < 22; i++) {
+  for (let i = 0; i < Math.min(12, ends.length); i++) pairs.push([ends[i], spireTop]);
+  for (let i = 0; i < 10; i++) {
     const a = ends[Math.floor(rnd() * ends.length)], b = ends[Math.floor(rnd() * ends.length)];
     if (a && b && a !== b) pairs.push([a, b]);
-  }
-  // a few long-haul arcs going off the map edge
-  for (let i = 0; i < 8; i++) {
-    const ang = rnd() * Math.PI * 2;
-    pairs.push([spireTop, new THREE.Vector3(Math.cos(ang) * 2600, 0, Math.sin(ang) * 2600)]);
   }
   const C = [new THREE.Color(1.2, 0.3, 0.9), new THREE.Color(0.3, 0.8, 1.3), new THREE.Color(1.2, 0.7, 0.25)];
   for (const [a, b] of pairs) {
@@ -403,26 +531,29 @@ export function buildArcs(towers, U) {
         float head = fract(uTime * (0.15 + vS * 0.25) + vS * 10.0);
         float dd = head - vT; if (dd < 0.0) dd += 1.0;
         float packet = exp(-dd * 18.0);
-        float base = 0.10 + 0.05 * sin(uTime * 2.0 + vS * 30.0);
+        float base = 0.018 + 0.01 * sin(uTime * 2.0 + vS * 30.0);
         float on = step(${RADIUS.toFixed(1)} * 1.0, uReveal);
-        gl_FragColor = vec4(addFog(vC * (base + packet * 1.8) * on, vW), 1.0);
+        gl_FragColor = vec4(addFog(vC * (base + packet * 0.9) * on, vW), 1.0);
       }`,
   }));
 }
 
-// ---------------------------------------------------------------- flying craft with trails
+// ---------------------------------------------------------------- drones with trails + nav lights
+// Bodies/trails are dim structure; the only bright bits are the nav lights (red/green
+// wingtips + a white strobe), all drawn by one Points object.
+const NAV_LOCAL = [new THREE.Vector3(-6, 0, -3), new THREE.Vector3(6, 0, -3), new THREE.Vector3(0, 1.5, -9)];
 export function buildCraft(U) {
   const rnd = mulberry32(4242);
   const group = new THREE.Group();
   const crafts = [];
   const TRAIL = 46;
+  const N = 12;
   const bodyG = new THREE.ConeGeometry(4, 18, 4).rotateX(Math.PI / 2);
-  for (let i = 0; i < 16; i++) {
+  const bodyEdges = new THREE.EdgesGeometry(bodyG);
+  for (let i = 0; i < N; i++) {
     const c = rnd() < 0.3 ? new THREE.Color(1.4, 0.4, 1.0) : rnd() < 0.5 ? new THREE.Color(1.4, 0.8, 0.3) : new THREE.Color(0.4, 0.9, 1.5);
     const body = new THREE.Group();
-    body.add(new THREE.LineSegments(new THREE.EdgesGeometry(bodyG), new THREE.LineBasicMaterial({ color: c, ...additive() })));
-    const s = glowSprite(c, 34);
-    body.add(s);
+    body.add(new THREE.LineSegments(bodyEdges, new THREE.LineBasicMaterial({ color: c.clone().multiplyScalar(0.3), ...additive() })));
     const tg = new THREE.BufferGeometry();
     const tp = new Float32Array(TRAIL * 3), ta = new Float32Array(TRAIL);
     for (let k = 0; k < TRAIL; k++) ta[k] = 1 - k / TRAIL;
@@ -431,41 +562,177 @@ export function buildCraft(U) {
     const trail = new THREE.Line(tg, new THREE.ShaderMaterial({
       uniforms: { uC: { value: c } }, ...additive(),
       vertexShader: `attribute float aA; varying float vA; void main(){ vA = aA; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
-      fragmentShader: `uniform vec3 uC; varying float vA; void main(){ gl_FragColor = vec4(uC * pow(max(vA, 0.0), 1.5) * 0.9, 1.0); }`,
+      fragmentShader: `uniform vec3 uC; varying float vA; void main(){ gl_FragColor = vec4(uC * pow(max(vA, 0.0), 1.5) * 0.16, 1.0); }`,
     }));
     trail.frustumCulled = false;
     group.add(body, trail);
     crafts.push({
-      body, trail, tp, init: false,
+      body, trail, tp,
       cx: (rnd() - 0.5) * 1600, cz: (rnd() - 0.5) * 1600,
       rx: 300 + rnd() * 700, rz: 250 + rnd() * 600,
       y: 160 + rnd() * 320, sp: (0.04 + rnd() * 0.07) * (rnd() < 0.5 ? -1 : 1), ph: rnd() * 6.28, bob: rnd() * 6.28,
     });
   }
-  const tmp = new THREE.Vector3();
+
+  // nav lights: 3 per drone
+  const navPos = new Float32Array(N * 3 * 3), navKind = new Float32Array(N * 3), navSeed = new Float32Array(N * 3);
+  for (let i = 0; i < N; i++) for (let k = 0; k < 3; k++) { navKind[i * 3 + k] = k; navSeed[i * 3 + k] = i / N; }
+  const ng = new THREE.BufferGeometry();
+  ng.setAttribute('position', new THREE.BufferAttribute(navPos, 3));
+  ng.setAttribute('aKind', new THREE.BufferAttribute(navKind, 1));
+  ng.setAttribute('aSeed', new THREE.BufferAttribute(navSeed, 1));
+  const nav = new THREE.Points(ng, new THREE.ShaderMaterial({
+    uniforms: U, ...additive(),
+    vertexShader: /* glsl */ `${GLSL_COMMON}
+      attribute float aKind; attribute float aSeed; varying vec3 vC;
+      void main(){
+        vec4 w = modelMatrix * vec4(position, 1.0);
+        vec4 mv = viewMatrix * w;
+        float k = aKind;
+        float strobe = step(fract(uTime * 0.9 + aSeed * 7.3), 0.05) + step(abs(fract(uTime * 0.9 + aSeed * 7.3) - 0.12), 0.025);
+        vec3 c = k < 0.5 ? vec3(2.2,0.08,0.05) : k < 1.5 ? vec3(0.08,1.1,0.35) : vec3(3.0,3.0,3.2) * strobe;
+        vC = c * (1.0 - fogF(w.xyz));
+        gl_PointSize = clamp((k > 1.5 ? 9.0 : 5.0) * 500.0 / max(-mv.z, 1.0), 1.5, 14.0);
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: /* glsl */ `varying vec3 vC;
+      void main(){ float d = length(gl_PointCoord - 0.5); if (d > 0.5) discard; float a = exp(-d * d * 18.0); gl_FragColor = vec4(vC * a, 1.0); }`,
+  }));
+  nav.frustumCulled = false;
+  group.add(nav);
+
+  const tmp = new THREE.Vector3(), prev = new THREE.Vector3(), look = new THREE.Vector3(), v = new THREE.Vector3();
   return {
     group,
     crafts,
     update(t) {
-      for (const c of crafts) {
-        const a = c.ph + t * c.sp;
-        tmp.set(c.cx + Math.cos(a) * c.rx, c.y + Math.sin(t * 0.7 + c.bob) * 18, c.cz + Math.sin(a) * c.rz);
-        const prev = c.body.position.clone();
+      const at = (c, tt, out) => {
+        const a = c.ph + tt * c.sp;
+        return out.set(c.cx + Math.cos(a) * c.rx, c.y + Math.sin(tt * 0.7 + c.bob) * 18, c.cz + Math.sin(a) * c.rz);
+      };
+      crafts.forEach((c, i) => {
+        at(c, t, tmp);
+        at(c, t - 0.05, prev);
         c.body.position.copy(tmp);
-        if (c.init) c.body.lookAt(tmp.clone().add(tmp.clone().sub(prev)));
-        if (!c.init) { for (let k = 0; k < TRAIL; k++) tmp.toArray(c.tp, k * 3); c.init = true; }
-        c.tp.copyWithin(3, 0, (TRAIL - 1) * 3);
-        tmp.toArray(c.tp, 0);
+        c.body.lookAt(look.copy(tmp).add(tmp).sub(prev));
+        // trail sampled analytically in time, so its length is frame-rate independent
+        for (let k = 0; k < TRAIL; k++) at(c, t - k * 0.03, v).toArray(c.tp, k * 3);
         c.trail.geometry.attributes.position.needsUpdate = true;
-      }
+        c.body.updateMatrix();
+        for (let k = 0; k < 3; k++) v.copy(NAV_LOCAL[k]).applyMatrix4(c.body.matrix).toArray(navPos, (i * 3 + k) * 3);
+      });
+      ng.attributes.position.needsUpdate = true;
     },
   };
+}
+
+// ---------------------------------------------------------------- rooftop details
+// Aircraft-warning lights on every tall roof, antenna masts + helipads on the tallest few.
+// Three draw calls total. Everything scales with the building reveal (uReveal).
+export function buildRoofDetails(towers, U) {
+  const group = new THREE.Group();
+  const REVEAL = /* glsl */ `
+    uniform float uReveal;
+    float growAt(vec2 xz){ return smoothstep(uReveal, uReveal - 260.0, length(xz)); }`;
+
+  // --- antennas + helipads on the tallest towers
+  const mast = [], pad = [], padUv = [], lights = [];
+  const top = towers.slice(0, 14);
+  top.forEach((t, i) => {
+    const heli = i % 3 === 1 && t.r >= 9;
+    if (heli) {
+      const R = Math.min(t.r * 0.8, 16);
+      const y = t.h + 0.8;
+      const q = [[-1, -1], [1, -1], [1, 1], [-1, -1], [1, 1], [-1, 1]];
+      for (const [u, w] of q) { pad.push(t.x + u * R, y, t.z + w * R); padUv.push(u, w); }
+      for (let k = 0; k < 4; k++) {
+        const a = (k / 4) * Math.PI * 2 + Math.PI / 4;
+        lights.push([t.x + Math.cos(a) * R * 0.95, y + 0.5, t.z + Math.sin(a) * R * 0.95, 1]);
+      }
+    } else {
+      const H = 22 + ((i * 37) % 5) * 9;
+      const ox = t.x, oz = t.z;
+      mast.push(ox, t.h, oz, ox, t.h + H, oz);
+      for (const f of [0.35, 0.65]) {
+        const y = t.h + H * f, w = 4 * (1 - f) + 1.5;
+        mast.push(ox - w, y, oz, ox + w, y, oz, ox, y, oz - w, ox, y, oz + w);
+      }
+      lights.push([ox, t.h + H + 1, oz, 0]);
+    }
+  });
+  for (const t of towers.slice(0, 60)) lights.push([t.x, t.h + 2, t.z, 0]);
+
+  if (mast.length) {
+    const mg = new THREE.BufferGeometry();
+    mg.setAttribute('position', new THREE.Float32BufferAttribute(mast, 3));
+    group.add(new THREE.LineSegments(mg, new THREE.ShaderMaterial({
+      uniforms: U, ...additive(),
+      vertexShader: `${REVEAL} varying vec3 vW; varying float vG;
+        void main(){ vec3 p = position; float g = growAt(p.xz); p.y *= max(g, 0.0005); vG = g; vec4 w = modelMatrix * vec4(p,1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
+      fragmentShader: `${GLSL_COMMON} varying vec3 vW; varying float vG;
+        void main(){ gl_FragColor = vec4(addFog(vec3(0.08,0.16,0.26) * 0.5 * step(0.999, vG), vW), 1.0); }`,
+    })));
+  }
+  if (pad.length) {
+    const pg = new THREE.BufferGeometry();
+    pg.setAttribute('position', new THREE.Float32BufferAttribute(pad, 3));
+    pg.setAttribute('aUv', new THREE.Float32BufferAttribute(padUv, 2));
+    const m = new THREE.Mesh(pg, new THREE.ShaderMaterial({
+      uniforms: U, ...additive({ side: THREE.DoubleSide }),
+      vertexShader: `${REVEAL} attribute vec2 aUv; varying vec2 vUv; varying vec3 vW; varying float vG;
+        void main(){ vec3 p = position; float g = growAt(p.xz); p.y *= max(g, 0.0005); vG = g; vUv = aUv; vec4 w = modelMatrix * vec4(p,1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
+      fragmentShader: `${GLSL_COMMON} varying vec2 vUv; varying vec3 vW; varying float vG;
+        void main(){
+          float r = length(vUv);
+          float ring = 1.0 - smoothstep(0.0, 0.05, abs(r - 0.78));
+          float ring2 = (1.0 - smoothstep(0.0, 0.02, abs(r - 0.9))) * step(0.5, fract(atan(vUv.y, vUv.x) * 3.8197 + uTime * 0.3));
+          vec2 a = abs(vUv);
+          float H = max(step(a.x, 0.36) * step(0.24, a.x) * step(a.y, 0.42), step(a.x, 0.3) * step(a.y, 0.05));
+          vec3 col = vec3(1.0,0.62,0.22) * (ring * 0.45 + H * 0.35) + vec3(0.3,0.85,1.0) * ring2 * 0.25;
+          col *= step(r, 1.0) * step(0.999, vG);
+          gl_FragColor = vec4(addFog(col, vW), 1.0);
+        }`,
+    }));
+    m.renderOrder = 4;
+    group.add(m);
+  }
+
+  // --- warning lights: one Points object
+  const lp = new Float32Array(lights.length * 3), lk = new Float32Array(lights.length), ls = new Float32Array(lights.length);
+  lights.forEach(([x, y, z, k], i) => { lp[i * 3] = x; lp[i * 3 + 1] = y; lp[i * 3 + 2] = z; lk[i] = k; ls[i] = (i * 0.618) % 1; });
+  const lg = new THREE.BufferGeometry();
+  lg.setAttribute('position', new THREE.BufferAttribute(lp, 3));
+  lg.setAttribute('aKind', new THREE.BufferAttribute(lk, 1));
+  lg.setAttribute('aSeed', new THREE.BufferAttribute(ls, 1));
+  const pts = new THREE.Points(lg, new THREE.ShaderMaterial({
+    uniforms: U, ...additive(),
+    vertexShader: /* glsl */ `${GLSL_COMMON} ${REVEAL}
+      attribute float aKind; attribute float aSeed; varying vec3 vC;
+      void main(){
+        vec3 p = position; float g = growAt(p.xz); p.y *= max(g, 0.0005);
+        vec4 w = modelMatrix * vec4(p, 1.0);
+        vec4 mv = viewMatrix * w;
+        // red: slow synchronous-ish fade (2 groups); green/amber helipad lights: chase
+        float ph = uTime * 1.1 + step(0.5, aSeed) * 0.5;
+        float red = 0.12 + 0.88 * pow(max(sin(ph * 3.14159), 0.0), 3.0);
+        float chase = step(fract(uTime * 1.5 - aSeed * 4.0), 0.25);
+        vec3 c = aKind < 0.5 ? vec3(4.5,0.12,0.06) * red : vec3(0.2,1.6,0.5) * chase;
+        vC = c * (1.0 - fogF(w.xyz)) * step(0.999, g);
+        gl_PointSize = clamp(8.0 * 700.0 / max(-mv.z, 1.0), 2.0, 12.0);
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: /* glsl */ `varying vec3 vC;
+      void main(){ float d = length(gl_PointCoord - 0.5); if (d > 0.5) discard; gl_FragColor = vec4(vC * exp(-d * d * 16.0), 1.0); }`,
+  }));
+  pts.frustumCulled = false;
+  group.add(pts);
+  return group;
 }
 
 // ---------------------------------------------------------------- floating motes
 export function buildMotes(U) {
   const rnd = mulberry32(5);
-  const N = 3500;
+  const N = 1400;
   const pos = new Float32Array(N * 3), seed = new Float32Array(N);
   for (let i = 0; i < N; i++) {
     const r = Math.sqrt(rnd()) * RADIUS * 0.95, a = rnd() * Math.PI * 2;
@@ -477,13 +744,15 @@ export function buildMotes(U) {
   g.setAttribute('aSeed', new THREE.BufferAttribute(seed, 1));
   const p = new THREE.Points(g, new THREE.ShaderMaterial({
     uniforms: U, ...additive(),
-    vertexShader: /* glsl */ `uniform float uTime; attribute float aSeed; varying float vS; varying float vA;
+    vertexShader: /* glsl */ `${GLSL_COMMON}
+      attribute float aSeed; varying float vS; varying float vA;
       void main(){
         vec3 p = position; p.y = mod(p.y + uTime * (6.0 + aSeed * 14.0), 800.0);
         p.x += sin(uTime * 0.3 + aSeed * 40.0) * 12.0;
-        vS = aSeed; vA = smoothstep(0.0, 80.0, p.y) * smoothstep(800.0, 500.0, p.y);
-        vec4 mv = modelViewMatrix * vec4(p, 1.0);
-        gl_PointSize = (1.5 + aSeed * 3.0) * (900.0 / -mv.z);
+        vec4 w = modelMatrix * vec4(p, 1.0);
+        vS = aSeed; vA = smoothstep(0.0, 80.0, p.y) * smoothstep(800.0, 500.0, p.y) * (1.0 - fogF(w.xyz));
+        vec4 mv = viewMatrix * w;
+        gl_PointSize = (1.5 + aSeed * 2.5) * (900.0 / max(-mv.z, 1.0));
         gl_Position = projectionMatrix * mv;
       }`,
     fragmentShader: /* glsl */ `uniform float uTime; varying float vS; varying float vA;
@@ -491,7 +760,7 @@ export function buildMotes(U) {
         float d = length(gl_PointCoord - 0.5); if (d > 0.5) discard;
         vec3 c = mix(vec3(0.3,0.8,1.3), vec3(1.3,0.7,0.3), step(0.8, vS));
         float tw = 0.5 + 0.5 * sin(uTime * 3.0 + vS * 80.0);
-        gl_FragColor = vec4(c * (1.0 - d * 2.0) * vA * tw * 0.45, 1.0);
+        gl_FragColor = vec4(c * (1.0 - d * 2.0) * vA * tw * 0.12, 1.0);
       }`,
   }));
   p.frustumCulled = false;
@@ -505,12 +774,12 @@ export function buildSearchlights(towers, U) {
   const mat = new THREE.ShaderMaterial({
     uniforms: U, ...additive({ side: THREE.DoubleSide }),
     vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
-    fragmentShader: `varying vec2 vUv; void main(){ float a = pow(max(vUv.y, 0.0), 3.0); gl_FragColor = vec4(vec3(0.25,0.5,1.0) * a * 0.07, 1.0); }`,
+    fragmentShader: `varying vec2 vUv; void main(){ float a = pow(max(vUv.y, 0.0), 3.0); gl_FragColor = vec4(vec3(0.25,0.5,1.0) * a * 0.022, 1.0); }`,
   });
   const g = new THREE.ConeGeometry(110, 2400, 24, 1, true);
   g.translate(0, -1200, 0); // apex at origin, opening downward... flipped below
   g.rotateX(Math.PI);
-  const picks = towers.filter((t) => Math.hypot(t.x, t.z) > 250).slice(0, 4);
+  const picks = towers.filter((t) => Math.hypot(t.x, t.z) > 250).slice(0, 3);
   picks.forEach((t, i) => {
     const pivot = new THREE.Group();
     pivot.position.set(t.x, t.h, t.z);
@@ -537,7 +806,7 @@ export function buildPins(places, U) {
     const [x, z] = project(pl.lat, pl.lon);
     const c = new THREE.Color(pl.color).multiplyScalar(1.6);
     const h = 140 + (pl.h || 0);
-    const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, h, 0)]), new THREE.LineBasicMaterial({ color: c, ...additive() }));
+    const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, h, 0)]), new THREE.LineBasicMaterial({ color: c.clone().multiplyScalar(0.3), ...additive() }));
     const gem = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.OctahedronGeometry(9)), new THREE.LineBasicMaterial({ color: c, ...additive() }));
     gem.position.y = h;
     const glow = glowSprite(c, 50);

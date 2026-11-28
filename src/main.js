@@ -20,7 +20,8 @@ renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.0;
 
 const scene = new THREE.Scene();
-const FOG = new THREE.Color(0.012, 0.03, 0.07);
+// near-black with a hint of deep blue: distance fades INTO darkness, not into haze
+const FOG = new THREE.Color(0.0022, 0.0038, 0.0085);
 scene.background = FOG;
 const camera = new THREE.PerspectiveCamera(42, innerWidth / innerHeight, 5, 20000);
 camera.position.set(0, 5200, 1400);
@@ -29,7 +30,7 @@ const U = {
   uTime: { value: 0 },
   uR: { value: RADIUS },
   uFogColor: { value: FOG },
-  uFogDensity: { value: 0.00024 },
+  uFogDensity: { value: 0.00028 },
   uReveal: { value: 0 },
   uScan: { value: -100 },
 };
@@ -44,7 +45,8 @@ composer.addPass(new ShaderPass({
   fragmentShader: `uniform sampler2D tDiffuse; varying vec2 vUv;
     void main(){ vec4 c = texture2D(tDiffuse, vUv); if (any(isnan(c)) || any(isinf(c))) c = vec4(0.0); gl_FragColor = vec4(min(c.rgb, vec3(24.0)), 1.0); }`,
 }));
-const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.75, 0.45, 0.32);
+// high threshold: only HDR focal elements (> ~1.0 linear luminance) bloom
+const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.9, 0.5, 0.92);
 composer.addPass(bloom);
 composer.addPass(new OutputPass());
 const lens = new ShaderPass({
@@ -58,11 +60,21 @@ const lens = new ShaderPass({
       float band = step(0.985 - uGlitch * 0.2, h(vec2(floor(uv.y * 40.0), floor(uTime * 12.0))));
       uv.x += band * uGlitch * 0.03 * (h(vec2(uTime)) - 0.5);
       vec2 c = uv - 0.5; float r = length(c);
-      float ca = 0.006 * r + uGlitch * 0.01;
+      float ca = 0.003 * r + uGlitch * 0.01;
       vec3 col = vec3(texture2D(tDiffuse, uv + c * ca).r, texture2D(tDiffuse, uv).g, texture2D(tDiffuse, uv - c * ca).b);
-      col *= 0.95 + 0.05 * sin(uv.y * uRes.y * 1.4 + uTime * 8.0);
-      col *= smoothstep(1.05, 0.3, r * 1.2);
-      col += (h(uv * uRes + fract(uTime)) - 0.5) * 0.035;
+      // tone curve: crush the blacks, then a gentle S-curve for contrast (no pow: stays NaN-safe)
+      col = clamp((col - 0.02) / 0.98, 0.0, 1.0);
+      col = mix(col, col * col * (3.0 - 2.0 * col), 0.45);
+      // split tone: teal/cyan shadows, warm amber highlights, a touch more saturation
+      float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
+      col *= mix(vec3(0.9, 1.0, 1.07), vec3(1.06, 1.0, 0.92), smoothstep(0.2, 0.85, l));
+      col = max(mix(vec3(l), col, 1.12), 0.0);
+      col *= 0.975 + 0.025 * sin(uv.y * uRes.y * 1.4 + uTime * 8.0);
+      // strong, aspect-aware vignette
+      float asp = uRes.x / uRes.y;
+      float vr = length(c * vec2(asp, 1.0)) / (0.5 * length(vec2(asp, 1.0)));
+      col *= 1.0 - smoothstep(0.38, 1.1, vr) * 0.8;
+      col += (h(uv * uRes + fract(uTime)) - 0.5) * 0.02;
       gl_FragColor = vec4(col, 1.0);
     }`,
 });
@@ -97,11 +109,14 @@ scene.add(craft.group);
 scene.add(FX.buildMotes(U));
 const lights = FX.buildSearchlights(world.towers, U);
 scene.add(lights.group);
+scene.add(FX.buildRoofDetails(world.towers, U));
 const pins = FX.buildPins(PLACES, U);
 scene.add(pins.group);
 
 // ---------------------------------------------------------------- camera director
 let mode = 'intro';
+// ?cam=chase starts in chase mode as soon as the boot sequence ends (handy for screenshots)
+const START_CHASE = new URLSearchParams(location.search).get('cam') === 'chase';
 let introT0 = null;
 const fly = { active: false, t0: 0, dur: 2.2, fromPos: new THREE.Vector3(), toPos: new THREE.Vector3(), fromTgt: new THREE.Vector3(), toTgt: new THREE.Vector3() };
 const INTRO_FROM = new THREE.Vector3(0, 5200, 1400), INTRO_TO = new THREE.Vector3(1250, 680, 1450);
@@ -145,6 +160,9 @@ hud.attach(api, { stats: world.stats, roads: world.roads, route, pins, craft, ca
 const clock = new THREE.Clock();
 let scanT0 = 0;
 const tmpPos = new THREE.Vector3(), tmpLook = new THREE.Vector3(), curLook = new THREE.Vector3(0, 180, 0);
+// chase cam: smoothed heading + banking
+const chaseDir = new THREE.Vector3(), chaseSide = new THREE.Vector3();
+let chaseInit = false, chaseBank = 0;
 let thumbT = 0;
 
 function frame() {
@@ -163,6 +181,8 @@ function frame() {
   if (introT0 === null && hud.booted()) introT0 = t;
   U.uReveal.value = introT0 === null ? 0 : (RADIUS + 400) * easeInOutCubic(clamp01((t - introT0 - 0.8) / 5.5));
 
+  if (mode === 'intro' && START_CHASE && introT0 !== null) api.setMode('chase');
+
   if (mode === 'intro') {
     const k = introT0 === null ? 0 : (t - introT0) / 7.5;
     const e = easeInOutCubic(clamp01(k));
@@ -177,13 +197,21 @@ function frame() {
       hud.setMode(mode);
     }
   } else if (mode === 'chase') {
+    // high and behind, slightly to the side, looking down the road ahead; banks into turns
     const s = route.state;
-    tmpPos.copy(s.pos).addScaledVector(s.dir, -190); tmpPos.y = 95;
-    tmpLook.copy(s.pos).addScaledVector(s.dir, 160); tmpLook.y = 25;
-    const a = 1 - Math.exp(-dt * 2.5);
+    if (!chaseInit || chaseDir.dot(s.dir) < -0.2) { chaseDir.copy(s.dir).setY(0).normalize(); chaseInit = true; }
+    const prevX = chaseDir.x, prevZ = chaseDir.z;
+    chaseDir.lerp(tmpLook.copy(s.dir).setY(0).normalize(), 1 - Math.exp(-dt * 1.6)).normalize();
+    const turn = dt > 0 ? (prevX * chaseDir.z - prevZ * chaseDir.x) / dt : 0; // signed yaw rate (rad/s)
+    chaseSide.set(-chaseDir.z, 0, chaseDir.x);
+    tmpPos.copy(s.pos).addScaledVector(chaseDir, -260).addScaledVector(chaseSide, 45); tmpPos.y = 160;
+    tmpLook.copy(s.pos).addScaledVector(chaseDir, 220); tmpLook.y = 0;
+    const a = 1 - Math.exp(-dt * 2.2);
     camera.position.lerp(tmpPos, a);
     curLook.lerp(tmpLook, a);
     camera.lookAt(curLook);
+    chaseBank += (THREE.MathUtils.clamp(-turn * 0.25, -0.08, 0.08) - chaseBank) * (1 - Math.exp(-dt * 2.0));
+    camera.rotateZ(chaseBank);
     controls.target.copy(curLook);
   } else if (fly.active) {
     const k = clamp01((t - fly.t0) / fly.dur), e = easeInOutCubic(k);

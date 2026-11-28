@@ -24,11 +24,14 @@ export const easeInOutCubic = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 
 export const clamp01 = (t) => Math.min(1, Math.max(0, t));
 
 // Shared GLSL: fog + radial fade so every layer melts into the dark at the disc edge.
+// Fog fades INTO near-black (uFogColor is almost black), and far surfaces are also
+// darkened + desaturated before the fog so depth reads like a shallow depth-of-field.
 export const GLSL_COMMON = /* glsl */ `
 uniform float uTime;
 uniform float uR;
 uniform vec3 uFogColor;
 uniform float uFogDensity;
+uniform float uScan;
 float h21(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453123); }
 float vnoise(vec2 p){
   vec2 i = floor(p), f = fract(p);
@@ -39,9 +42,37 @@ float vnoise(vec2 p){
 float edgeFade(vec3 w){ return smoothstep(uR, uR*0.78, length(w.xz)); }
 float fogF(vec3 w){
   float dist = length(cameraPosition - w);
-  return clamp(1.0 - exp(-pow(uFogDensity * dist, 2.0)), 0.0, 1.0);
+  float x = uFogDensity * dist;
+  return clamp(1.0 - exp(-x * x), 0.0, 1.0);
 }
-vec3 applyFog(vec3 col, vec3 w){ return mix(col, uFogColor, fogF(w)); }
+vec3 depthGrade(vec3 col, float f){
+  float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
+  return mix(col, vec3(l), f * 0.7) * (1.0 - f * 0.45);
+}
+vec3 applyFog(vec3 col, vec3 w){
+  float f = fogF(w);
+  col = depthGrade(col, f);
+  // faint low-lying haze: only near the ground and only at distance
+  float dist = length(cameraPosition - w);
+  col += uFogColor * 1.6 * exp(-max(w.y, 0.0) / 30.0) * smoothstep(400.0, 2600.0, dist);
+  return mix(col, uFogColor, f);
+}
 // additive layers fade to nothing instead of to the fog colour
-vec3 addFog(vec3 col, vec3 w){ return col * (1.0 - fogF(w)); }
+vec3 addFog(vec3 col, vec3 w){ float f = fogF(w); return depthGrade(col, f) * (1.0 - f); }
+// view-distance governor for hot focal layers: full HDR from orbit; dimmer and capped (hue kept,
+// below the bloom threshold) close to the camera so chase mode reads crisp instead of glaring
+vec3 hdrByDist(vec3 col, vec3 w, float nearK){
+  float far = smoothstep(450.0, 1500.0, length(cameraPosition - w));
+  col *= mix(nearK, 1.0, far);
+  float m = max(max(col.r, col.g), col.b);
+  return col * min(1.0, mix(0.75, 8.0, far * far) / max(m, 1e-4));
+}
+// radar scan wave: x = distance behind the front (m). .x = razor-thin hot front, .y = decaying wake
+vec2 scanWave(float d){
+  float x = uScan - d;
+  float front = exp(-abs(x) / 2.5) + exp(-abs(x) / 12.0) * 0.35;
+  float wake = step(0.0, x) * exp(-x / 70.0);
+  float life = 1.0 - smoothstep(uR * 0.85, uR * 1.15, uScan);
+  return vec2(front, wake) * life;
+}
 `;
